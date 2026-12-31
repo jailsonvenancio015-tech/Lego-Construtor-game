@@ -18,7 +18,14 @@ import {
   TEXTURES,
   TOOL_MAP,
 } from '../core/catalog';
-import { disposeAllGeometries, getShapeEdges, getShapeGeometry } from '../core/geometry';
+import {
+  disposeAllGeometries,
+  getShapeEdges,
+  getShapeGeometry,
+  setHollowBricksEnabled,
+} from '../core/geometry';
+import { DEFAULT_WORLD_GEN, generateProceduralWorld } from '../core/procedural';
+import { buildProceduralStructure } from '../core/structures';
 import {
   disposeAllTextureResources,
   getBlockMaterial,
@@ -48,6 +55,15 @@ import {
   zoomToFov,
 } from '../core/voxelMath';
 import { generateWorldId, loadWorldData, saveWorldRecord } from '../core/worlds';
+import {
+  createEffectParticles,
+  createFirstPersonHand,
+  createLegoAvatar,
+  createRealisticWaterMaterial,
+  type EffectParticleSystem,
+  type FirstPersonHandRig,
+  type LegoAvatarRig,
+} from './avatarAndWater';
 import type {
   AppScreen,
   BlockData,
@@ -56,10 +72,14 @@ import type {
   HudSnapshot,
   PlacementResult,
   SerializedWorld,
+  StructureOptions,
   StudStyle,
   ToolId,
+  WalkViewMode,
+  WorldGenConfig,
   WorldIconId,
   WorldMeta,
+  WorldMode,
   ZoomLevel,
 } from '../core/types';
 
@@ -84,6 +104,12 @@ const COLOR_GRADE_SHADER = {
     saturation: { value: 1.0 },
     temperature: { value: 0.0 },
     vignette: { value: 0.0 },
+    sharpen: { value: 0.0 },
+    chromaticAberration: { value: 0.0 },
+    grain: { value: 0.0 },
+    dof: { value: 0.0 },
+    lensFlare: { value: 0.0 },
+    time: { value: 0.0 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -99,10 +125,52 @@ const COLOR_GRADE_SHADER = {
     uniform float saturation;
     uniform float temperature;
     uniform float vignette;
+    uniform float sharpen;
+    uniform float chromaticAberration;
+    uniform float grain;
+    uniform float dof;
+    uniform float lensFlare;
+    uniform float time;
     varying vec2 vUv;
+    float hashGrain(vec2 p) {
+      return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+    }
     void main() {
-      vec4 tex = texture2D(tDiffuse, vUv);
-      vec3 col = tex.rgb * brightness;
+      vec2 caOff = (vUv - 0.5) * chromaticAberration * 0.012;
+      vec3 col;
+      if (chromaticAberration > 0.005) {
+        col.r = texture2D(tDiffuse, vUv + caOff).r;
+        col.g = texture2D(tDiffuse, vUv).g;
+        col.b = texture2D(tDiffuse, vUv - caOff).b;
+      } else {
+        col = texture2D(tDiffuse, vUv).rgb;
+      }
+
+      if (sharpen > 0.01) {
+        float px = 0.0014;
+        vec3 blur = (
+          texture2D(tDiffuse, vUv + vec2(px, 0.0)).rgb +
+          texture2D(tDiffuse, vUv - vec2(px, 0.0)).rgb +
+          texture2D(tDiffuse, vUv + vec2(0.0, px)).rgb +
+          texture2D(tDiffuse, vUv - vec2(0.0, px)).rgb
+        ) * 0.25;
+        col = mix(col, col + (col - blur) * 1.45, sharpen);
+      }
+
+      // Tilt-shift miniature DOF band
+      if (dof > 0.01) {
+        float edge = smoothstep(0.18, 0.52, abs(vUv.y - 0.5));
+        float rad = dof * edge * 0.006;
+        vec3 dCol = (
+          texture2D(tDiffuse, vUv + vec2(rad, 0.0)).rgb +
+          texture2D(tDiffuse, vUv - vec2(rad, 0.0)).rgb +
+          texture2D(tDiffuse, vUv + vec2(0.0, rad)).rgb +
+          texture2D(tDiffuse, vUv - vec2(0.0, rad)).rgb
+        ) * 0.25;
+        col = mix(col, dCol, edge * clamp(dof * 1.1, 0.0, 0.92));
+      }
+
+      col = col * brightness;
       col = (col - 0.5) * contrast + 0.5;
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
       col = mix(vec3(luma), col, saturation);
@@ -110,6 +178,19 @@ const COLOR_GRADE_SHADER = {
       col.r += temperature * 0.065;
       col.g += temperature * 0.015;
       col.b -= temperature * 0.07;
+
+      // Subtle warm cinematic lens flare glow near upper-center
+      if (lensFlare > 0.02) {
+        float fl = exp(-length((vUv - vec2(0.55, 0.78)) * vec2(1.4, 2.2)) * 3.8);
+        col += vec3(1.0, 0.88, 0.62) * fl * lensFlare * 0.14;
+      }
+
+      // Subtle film grain
+      if (grain > 0.005) {
+        float g = (hashGrain(vUv * 600.0 + fract(time * 3.7)) - 0.5) * grain * 0.14;
+        col += g;
+      }
+
       // Subtle radial vignette
       if (vignette > 0.005) {
         vec2 c = vUv - 0.5;
@@ -117,7 +198,7 @@ const COLOR_GRADE_SHADER = {
         float v = smoothstep(0.55, 1.28, dist);
         col *= 1.0 - v * vignette * 0.68;
       }
-      gl_FragColor = vec4(clamp(col, 0.0, 1.0), tex.a);
+      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     }
   `,
 };
@@ -200,8 +281,13 @@ export class WorldEngine {
   private groundRimMesh: THREE.Mesh | null = null;
   private studsInstanced: THREE.InstancedMesh | null = null;
   private gridHelper: THREE.LineSegments | null = null;
+  private waterMesh: THREE.Mesh | null = null;
+  private waterMat: THREE.ShaderMaterial | null = null;
   private rainPoints: THREE.Points;
   private rainPositions: Float32Array;
+  private avatar: LegoAvatarRig;
+  private fpHand: FirstPersonHandRig;
+  private particles: EffectParticleSystem;
 
   // Ghost preview with REAL geometry + crisp edges
   private ghostGroup = new THREE.Group();
@@ -218,6 +304,10 @@ export class WorldEngine {
   private screen: AppScreen = 'title';
   private mapSize = 32;
   private mapDepth = 32;
+  private worldMode: WorldMode = 'standard';
+  private worldGen: WorldGenConfig = { ...DEFAULT_WORLD_GEN };
+  private seaLevel = 0; // plates height; >0 when procedural water basin is active
+  private activeBiome = 'Oficina';
   private activeWorldId: string | null = null;
   private activeWorldName = 'Oficina Demo';
   private activeWorldIcon: WorldIconId = 'home';
@@ -254,6 +344,13 @@ export class WorldEngine {
   private playerYaw = 0;
   private playerPitch = -0.2;
   private playerVy = 0;
+  private doubleJumpReady = true;
+  private inWater = false;
+  private wasInWater = false;
+  private headUnderwater = false;
+  private airFraction = 1.0;
+  private swingPhase = 0;
+  private bubbleAccum = 0;
   private lastSpaceMs = 0;
   private keys = new Set<string>();
   private pointerX = 0;
@@ -571,6 +668,22 @@ export class WorldEngine {
     this.markerMesh.visible = false;
     this.scene.add(this.markerMesh);
 
+    // 3D Animated LEGO avatar, 1st-person held block/arm, and splash/bubble/jump particles
+    this.avatar = createLegoAvatar();
+    this.avatar.root.visible = false;
+    this.scene.add(this.avatar.root);
+
+    this.fpHand = createFirstPersonHand();
+    this.fpHand.group.visible = false;
+    this.camera.add(this.fpHand.group);
+    this.scene.add(this.camera);
+
+    this.particles = createEffectParticles(150);
+    this.scene.add(this.particles.points);
+
+    // Apply hollow LEGO brick setting BEFORE creating geometries
+    setHollowBricksEnabled(this.settings.hollowBricks);
+
     this.resize();
     this.applySettings(false);
     this.rebuildGhost();
@@ -840,15 +953,39 @@ export class WorldEngine {
 
     if (e.code === 'Space' && this.walkMode) {
       const now = performance.now();
+      if (this.inWater) {
+        this.playerVy = 5.2;
+        this.lastSpaceMs = now;
+        return;
+      }
       if (now - this.lastSpaceMs < 300) {
         this.flyMode = !this.flyMode;
         this.playerVy = 0;
+        this.doubleJumpReady = true;
         this.showToast(this.flyMode ? 'Modo voo ativado (Espaço sobe, Ctrl desce)' : 'Modo voo desativado');
-      } else if (!this.flyMode && Math.abs(this.playerVy) < 0.01) {
-        this.playerVy = this.settings.jumpForce;
+      } else if (!this.flyMode) {
+        if (Math.abs(this.playerVy) < 0.05) {
+          this.playerVy = this.settings.jumpForce;
+          this.doubleJumpReady = true;
+          if (this.settings.jumpParticles) {
+            this.particles.spawnBurst(this.playerPos.x, this.playerPos.y + 0.1, this.playerPos.z, 'dust', 7);
+          }
+        } else if (this.settings.doubleJump && this.doubleJumpReady) {
+          this.playerVy = this.settings.jumpForce * this.settings.doubleJumpHeight;
+          this.doubleJumpReady = false;
+          if (this.settings.jumpParticles) {
+            this.particles.spawnBurst(this.playerPos.x, this.playerPos.y + 0.1, this.playerPos.z, 'dust', 10);
+          }
+        }
       }
       this.lastSpaceMs = now;
       this.hudDirty = true;
+      return;
+    }
+
+    // In walk mode, R cycles camera view (1ª -> 3ª -> 2ª pessoa)
+    if (k === 'r' && this.walkMode) {
+      this.cycleViewMode();
       return;
     }
 
@@ -949,34 +1086,89 @@ export class WorldEngine {
     icon?: WorldIconId;
     accentColor?: string;
     withDemo?: boolean;
+    worldMode?: WorldMode;
+    worldGen?: WorldGenConfig;
   }): WorldMeta {
     const sizeX = Math.max(8, Math.min(160, Math.round(opts.sizeX || 32)));
     const sizeZ = Math.max(8, Math.min(160, Math.round(opts.sizeZ || sizeX)));
     if (typeof opts.groundType === 'number') {
       this.settings.groundType = opts.groundType;
     }
+    this.worldMode = opts.worldMode ?? 'standard';
+    this.worldGen = opts.worldGen ? { ...opts.worldGen } : { ...DEFAULT_WORLD_GEN };
     this.activeWorldId = generateWorldId();
     this.activeWorldName = opts.name.trim() || `Mundo ${sizeX}×${sizeZ}`;
-    this.activeWorldIcon = opts.icon ?? 'home';
-    this.activeWorldAccent = opts.accentColor ?? '#ffc629';
+    this.activeWorldIcon = opts.icon ?? (this.worldMode === 'procedural' ? 'mountain' : 'home');
+    this.activeWorldAccent = opts.accentColor ?? (this.worldMode === 'procedural' ? '#22c55e' : '#ffc629');
 
     this.screen = 'playing';
     document.body.dataset.state = 'playing';
-    this.initMap(sizeX, sizeZ);
-    if (opts.withDemo) {
-      this.populateDemoPrefabs(Math.floor(Math.max(0, sizeX - 32) / 2), Math.floor(Math.max(0, sizeZ - 26) / 2));
+
+    if (this.worldMode === 'procedural') {
+      this.seaLevel = Math.max(4, Math.min(28, Math.round(this.worldGen.seaLevel)));
+      this.initMap(sizeX, sizeZ);
+      const gen = generateProceduralWorld(sizeX, sizeZ, this.worldGen);
+      this.seaLevel = this.worldGen.worldType === 'skyland' ? 0 : gen.seaLevel;
+      this.activeBiome = gen.biomeLabel;
+      for (const b of gen.blocks) {
+        if (isFree(b, this.cells, this.mapSize, this.mapDepth)) {
+          this.putBrickImmediate(b);
+        }
+      }
+      this.rebuildWaterSurface();
+      // Place optional procedural landmark structure on flat dry area
+      if (this.worldGen.structures && this.worldGen.worldType !== 'skyland') {
+        const structBlocks = buildProceduralStructure({
+          kind: sizeX >= 48 ? 'castle' : 'house',
+          size: sizeX >= 48 ? 2 : 1,
+          paletteIdx: Math.abs(this.worldGen.seed) % 24,
+          moat: false,
+          ruin: false,
+          mirror: false,
+          rot: 0,
+          seed: this.worldGen.seed,
+        });
+        const baseX = Math.max(2, Math.floor(gen.spawn.x / 2) * 2 - 4);
+        const baseZ = Math.max(2, Math.floor(gen.spawn.z / 2) * 2 - 4);
+        const baseY = Math.max(this.seaLevel, gen.spawn.y - 3);
+        for (const sb of structBlocks) {
+          const placed = { ...sb, x: sb.x + baseX, y: sb.y + baseY, z: sb.z + baseZ };
+          if (isFree(placed, this.cells, this.mapSize, this.mapDepth)) {
+            this.putBrickImmediate(placed);
+          }
+        }
+      }
+      this.playerPos.set(
+        gen.spawn.x - sizeX / 2 + 1,
+        gen.spawn.y * PLATE_HEIGHT + 0.1,
+        gen.spawn.z - sizeZ / 2 + 1
+      );
+      this.orbit.y = Math.max(4, gen.spawn.y * PLATE_HEIGHT);
+      this.orbit.radius = Math.min(Math.max(sizeX, sizeZ), 72) * 1.1;
+      this.showToast(`${this.activeWorldName} · ${gen.biomeLabel} · ${gen.treeCount} árvores`);
+    } else {
+      this.seaLevel = 0;
+      this.activeBiome = 'Oficina';
+      this.initMap(sizeX, sizeZ);
+      if (opts.withDemo) {
+        this.populateDemoPrefabs(Math.floor(Math.max(0, sizeX - 32) / 2), Math.floor(Math.max(0, sizeZ - 26) / 2));
+      }
+      this.showToast(`${this.activeWorldName} (${sizeX}×${sizeZ}) pronto`);
     }
+
     this.zoomLevel = 1;
     this.currentFov = this.settings.fov;
     this.camera.fov = this.settings.fov;
     this.camera.updateProjectionMatrix();
     this.walkMode = false;
     this.flyMode = false;
+    this.inWater = false;
+    this.headUnderwater = false;
+    this.airFraction = 1.0;
     this.pendingFirst = null;
     this.exitPointerLock();
     this.updateLighting();
     this.saveActiveWorld(false);
-    this.showToast(`${this.activeWorldName} (${sizeX}×${sizeZ}) pronto`);
     sound.unlockAmbient();
     sound.play('click');
     this.emitHud(true);
@@ -988,6 +1180,8 @@ export class WorldEngine {
       mapSizeX: sizeX,
       mapSizeZ: sizeZ,
       groundType: this.settings.groundType,
+      worldMode: this.worldMode,
+      worldGen: this.worldMode === 'procedural' ? { ...this.worldGen } : undefined,
       brickCount: this.bricks.size,
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -1006,6 +1200,10 @@ export class WorldEngine {
     this.activeWorldName = meta.name;
     this.activeWorldIcon = meta.icon;
     this.activeWorldAccent = meta.accentColor;
+    this.worldMode = payload.worldMode ?? meta.worldMode ?? 'standard';
+    this.worldGen = payload.worldGen ?? meta.worldGen ?? { ...DEFAULT_WORLD_GEN };
+    this.seaLevel = payload.seaLevel ?? (this.worldMode === 'procedural' && this.worldGen.worldType !== 'skyland' ? this.worldGen.seaLevel : 0);
+    this.activeBiome = this.worldMode === 'procedural' ? 'Procedural' : 'Oficina';
     if (typeof meta.groundType === 'number') {
       this.settings.groundType = meta.groundType;
     }
@@ -1101,11 +1299,13 @@ export class WorldEngine {
       mapSizeX: this.mapSize,
       mapSizeZ: this.mapDepth,
       groundType: this.settings.groundType,
+      worldMode: this.worldMode,
+      worldGen: this.worldMode === 'procedural' ? { ...this.worldGen } : undefined,
       brickCount: this.bricks.size,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
-    return saveWorldRecord(meta, Array.from(this.bricks).map(cloneBlockData));
+    return saveWorldRecord(meta, Array.from(this.bricks).map(cloneBlockData), this.seaLevel);
   }
 
   public returnToTitle(): void {
@@ -1239,25 +1439,102 @@ export class WorldEngine {
       const mz = this.mapDepth / 2 - 2;
       this.playerPos.set(
         Math.max(-mx, Math.min(mx, this.orbit.x)),
-        0,
-        Math.max(-mz, Math.min(mz, this.orbit.z + Math.min(12, this.orbit.radius * 0.4)))
+        this.worldMode === 'procedural' ? Math.max(0, this.seaLevel * PLATE_HEIGHT + 1) : 0,
+        Math.max(-mz, Math.min(mz, this.orbit.z + Math.min(10, this.orbit.radius * 0.35)))
       );
-      while (this.collidesPlayer(this.playerPos)) {
+      while (this.collidesPlayer(this.playerPos) && this.playerPos.y < 32) {
         this.playerPos.y += PLATE_HEIGHT;
       }
       this.playerYaw = this.orbit.yaw;
       this.playerPitch = -0.15;
       this.playerVy = 0;
+      this.doubleJumpReady = true;
+      this.airFraction = 1.0;
       this.flyMode = false;
       this.requestPointerLock();
-      this.showToast('Modo caminhar: WASD anda, Espaço pula (2× voa), C zoom, Tab sai');
+      this.showToast('Caminhar: WASD anda · Espaço pula (2× voa) · R visão 1ª/3ª/2ª · Shift agacha');
     } else {
       this.flyMode = false;
+      this.inWater = false;
+      this.headUnderwater = false;
+      this.avatar.root.visible = false;
+      this.fpHand.group.visible = false;
       this.exitPointerLock();
     }
     this.rebuildGhost();
     sound.play('click');
     this.emitHud(true);
+  }
+
+  public cycleViewMode(): void {
+    const order: WalkViewMode[] = ['first', 'third', 'second'];
+    const idx = order.indexOf(this.settings.viewMode);
+    const next = order[(idx + 1) % order.length];
+    this.updateSettings({ viewMode: next });
+    const labels: Record<WalkViewMode, string> = {
+      first: '1ª pessoa',
+      third: '3ª pessoa (costas)',
+      second: '2ª pessoa (frente)',
+    };
+    this.showToast(`Câmera: ${labels[next]}`);
+  }
+
+  public uploadAvatarSkin(dataUrl: string): void {
+    this.avatar.applySkinDataUrl(dataUrl);
+    this.showToast('Skin aplicada ao boneco LEGO!');
+    sound.play('click');
+  }
+
+  public buildStructure(opts: StructureOptions): number {
+    const pieces = buildProceduralStructure(opts);
+    // Anchor in front of camera target or player
+    const anchorX = this.walkMode
+      ? Math.round(this.playerPos.x + this.mapSize / 2 + Math.sin(this.playerYaw) * 8)
+      : Math.round(this.orbit.x + this.mapSize / 2);
+    const anchorZ = this.walkMode
+      ? Math.round(this.playerPos.z + this.mapDepth / 2 - Math.cos(this.playerYaw) * 8)
+      : Math.round(this.orbit.z + this.mapDepth / 2);
+    const anchorY = this.walkMode
+      ? Math.max(0, Math.round(this.playerPos.y / PLATE_HEIGHT))
+      : this.worldMode === 'procedural'
+      ? Math.max(0, this.seaLevel)
+      : 0;
+
+    const toAdd: BlockData[] = [];
+    for (const p of pieces) {
+      const candidate: BlockData = {
+        ...p,
+        x: Math.max(0, Math.min(this.mapSize - 2, anchorX + p.x)),
+        y: Math.max(0, anchorY + p.y),
+        z: Math.max(0, Math.min(this.mapDepth - 2, anchorZ + p.z)),
+      };
+      if (isFree(candidate, this.cells, this.mapSize, this.mapDepth)) {
+        toAdd.push(candidate);
+      }
+    }
+    this.applyChange([], toAdd);
+    this.showToast(`Estrutura construída (${toAdd.length} peças)!`);
+    return toAdd.length;
+  }
+
+  public flattenTerrain(radius = 8): void {
+    const cx = Math.round((this.walkMode ? this.playerPos.x : this.orbit.x) + this.mapSize / 2);
+    const cz = Math.round((this.walkMode ? this.playerPos.z : this.orbit.z) + this.mapDepth / 2);
+    const targetY = this.walkMode
+      ? Math.max(0, Math.floor(this.playerPos.y / PLATE_HEIGHT))
+      : this.seaLevel;
+    const toRemove: PlacedBrick[] = [];
+    this.bricks.forEach((b) => {
+      if (Math.hypot(b.x - cx, b.z - cz) <= radius && b.y >= targetY) {
+        toRemove.push(b);
+      }
+    });
+    if (toRemove.length > 0) {
+      this.applyChange(toRemove, []);
+      this.showToast(`Terreno aplainado (${toRemove.length} peças removidas)`);
+    } else {
+      this.showToast('Área já está limpa e plana');
+    }
   }
 
   public loadPrefabToClipboard(name: string): void {
@@ -1576,8 +1853,35 @@ export class WorldEngine {
     };
 
     this.updateGridHelper();
+    this.rebuildWaterSurface();
     this.shadowFitCenter.set(1e9, 1e9);
     this.shadowsDirty = true;
+  }
+
+  private rebuildWaterSurface(): void {
+    if (this.waterMesh) {
+      this.scene.remove(this.waterMesh);
+      this.waterMesh.geometry.dispose();
+      this.waterMesh = null;
+    }
+
+    const wantWater =
+      this.settings.realisticWater &&
+      (this.seaLevel > 0 || this.settings.groundType === 3);
+    if (!wantWater) return;
+
+    if (!this.waterMat) {
+      this.waterMat = createRealisticWaterMaterial();
+    }
+
+    const segs = this.isSoftwareGl ? 18 : 42;
+    const geo = new THREE.PlaneGeometry(this.mapSize, this.mapDepth, segs, segs);
+    geo.rotateX(-Math.PI / 2);
+    this.waterMesh = new THREE.Mesh(geo, this.waterMat);
+    const wy = this.seaLevel > 0 ? this.seaLevel * PLATE_HEIGHT - 0.16 : 0.06;
+    this.waterMesh.position.set(0, wy, 0);
+    this.waterMesh.renderOrder = 4;
+    this.scene.add(this.waterMesh);
   }
 
   private populateDemoPrefabs(offX = 0, offZ = 0): void {
@@ -1800,9 +2104,29 @@ export class WorldEngine {
       if (mesh) mesh.castShadow = wantShadows;
     });
 
+    // Toggle hollow LEGO bricks geometry live if user flips the setting
+    const hollowChanged =
+      this.bricks.size > 0 &&
+      (() => {
+        const prevKey = (Array.from(this.bricks)[0]?.obj?.children[0] as THREE.Mesh | undefined)?.geometry?.uuid;
+        setHollowBricksEnabled(this.settings.hollowBricks);
+        const nextGeo = getShapeGeometry(Array.from(this.bricks)[0].s, Array.from(this.bricks)[0].e);
+        return prevKey !== nextGeo.uuid;
+      })();
+    if (hollowChanged) {
+      this.bricks.forEach((b) => {
+        const mesh = b.obj.children[0] as THREE.Mesh | undefined;
+        if (mesh) mesh.geometry = getShapeGeometry(b.s, b.e);
+      });
+      this.rebuildGhost();
+    } else {
+      setHollowBricksEnabled(this.settings.hollowBricks);
+    }
+
     this.scene.environment = this.settings.envReflections ? this.envTexture : null;
 
     this.updateGridHelper();
+    this.rebuildWaterSurface();
     this.updateLighting();
     if (updateShadows) {
       this.shadowFitCenter.set(1e9, 1e9);
@@ -1884,6 +2208,11 @@ export class WorldEngine {
       this.gradePass.uniforms.saturation.value = sat;
       this.gradePass.uniforms.temperature.value = temp;
       this.gradePass.uniforms.vignette.value = vig;
+      this.gradePass.uniforms.sharpen.value = this.settings.sharpen;
+      this.gradePass.uniforms.chromaticAberration.value = this.settings.chromaticAberration;
+      this.gradePass.uniforms.grain.value = this.settings.grain;
+      this.gradePass.uniforms.dof.value = this.settings.dof;
+      this.gradePass.uniforms.lensFlare.value = this.settings.lensFlare;
       this.renderer.domElement.style.filter = 'none';
     } else {
       // Fallback CSS filter for software WebGL so color correction stays visible everywhere
@@ -1894,6 +2223,16 @@ export class WorldEngine {
       if (temp > 0.08) filters.push(`sepia(${(temp * 0.18).toFixed(2)})`);
       if (temp < -0.08) filters.push(`hue-rotate(${(temp * 14).toFixed(1)}deg)`);
       this.renderer.domElement.style.filter = filters.length ? filters.join(' ') : 'none';
+    }
+
+    // Sync realistic animated water shader with sky, sun & clarity
+    if (this.waterMat) {
+      this.waterMat.uniforms.uSunDir.value.set(...l.sunDir);
+      this.waterMat.uniforms.uSunColor.value.set(l.sunColor);
+      this.waterMat.uniforms.uSkyTop.value.set(l.skyTop);
+      this.waterMat.uniforms.uSkyHorizon.value.set(l.skyHorizon);
+      this.waterMat.uniforms.uClarity.value = this.settings.waterClarity;
+      this.waterMat.uniforms.uNight.value = l.nightAmount;
     }
 
     const activeEnv = this.settings.envReflections ? l.envIntensity : 0;
@@ -2039,7 +2378,30 @@ export class WorldEngine {
       c[hitAxis] += st[hitAxis];
     }
 
-    if (!hit) return null;
+    if (!hit) {
+      // Bedrock-style air-assist placement in walk mode (attach adjacent to player footing when aiming at sky/void)
+      if (this.walkMode && this.settings.airAssist) {
+        const fx = Math.floor(this.playerPos.x + this.mapSize / 2 + d.x * 3.0);
+        const fy = Math.floor(Math.max(0, this.playerPos.y / PLATE_HEIGHT - 1));
+        const fz = Math.floor(this.playerPos.z + this.mapDepth / 2 + d.z * 3.0);
+        if (fx >= 0 && fx < this.mapSize && fz >= 0 && fz < this.mapDepth) {
+          const assist = computePlacement(
+            this.brush,
+            [fx, fy, fz],
+            [0, 1, 0],
+            null,
+            this.cells,
+            this.mapSize,
+            this.playerPos,
+            this.walkMode,
+            this.mapDepth,
+            this.settings.placementMode
+          );
+          if (assist.valid) return assist;
+        }
+      }
+      return null;
+    }
 
     const normal: [number, number, number] = [0, 0, 0];
     normal[hitAxis] = -st[hitAxis];
@@ -2061,6 +2423,7 @@ export class WorldEngine {
   }
 
   private performAction(isRightClickErase: boolean): void {
+    this.swingPhase = 1.0;
     const hit = this.raycastAim();
     if (!hit) return;
 
@@ -2434,6 +2797,13 @@ export class WorldEngine {
       mirror: this.mirror,
       walkMode: this.walkMode,
       flyMode: this.flyMode,
+      viewMode: this.settings.viewMode,
+      inWater: this.inWater,
+      headUnderwater: this.headUnderwater,
+      airFraction: this.airFraction,
+      isProcedural: this.worldMode === 'procedural',
+      seaLevel: this.seaLevel,
+      activeBiome: this.activeBiome,
       zoomLevel: this.zoomLevel,
       fps: this.currentFps,
       canUndo: this.undoStack.length > 0,
@@ -2534,8 +2904,19 @@ export class WorldEngine {
       }
     }
 
-    // Clouds & day cycle (only advance day cycle during playing)
+    // Clouds, animated water, post-process grain time & day cycle
     this.skyUniforms.time.value += this.screen === 'playing' ? dt : 0;
+    if (this.waterMat) {
+      this.waterMat.uniforms.uTime.value += dt;
+    }
+    if (this.gradePass) {
+      this.gradePass.uniforms.time.value += dt;
+    }
+    if (this.swingPhase > 0) {
+      this.swingPhase = Math.max(0, this.swingPhase - dt * 5.2);
+    }
+    this.particles.update(dt);
+
     if (this.screen === 'playing' && this.settings.dayCycle) {
       this.settings.hour = (this.settings.hour + dt * 0.25) % 24;
       this.ambientSyncAccum += dt;
@@ -2561,38 +2942,98 @@ export class WorldEngine {
     // Camera movement
     if (this.screen === 'title') {
       // Static calm framing on title screen (no motion / loading distraction)
+      this.avatar.root.visible = false;
+      this.fpHand.group.visible = false;
       this.setOrbitCamera();
     } else if (this.walkMode) {
       const fwd = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
         (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
       const strafe = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
         (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-      const sprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 1.8 : 1.0;
-      const speed = 5.6 * sprint * this.settings.walkSpeed * dt;
+      const sneaking = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+      const sprinting = this.keys.has('ControlLeft') && fwd > 0;
+      const moveMult = this.flyMode
+        ? this.settings.flyMult
+        : sneaking
+        ? 0.52
+        : sprinting
+        ? this.settings.sprintMult
+        : 1.0;
+
+      // Water detection
+      const waterSurfaceY = this.waterMesh ? this.waterMesh.position.y : -999;
+      const prevWater = this.wasInWater;
+      this.inWater = this.waterMesh !== null && this.playerPos.y < waterSurfaceY - 0.15;
+      this.headUnderwater = this.waterMesh !== null && this.playerPos.y + this.settings.eyeHeight < waterSurfaceY;
+      this.wasInWater = this.inWater;
+
+      // Splash burst on water enter/exit
+      if (this.inWater !== prevWater && this.waterMesh) {
+        this.particles.spawnBurst(this.playerPos.x, waterSurfaceY + 0.1, this.playerPos.z, 'splash', 14);
+        sound.play('place');
+        this.hudDirty = true;
+      }
+
+      // Underwater rising bubbles & optional breath meter
+      if (this.headUnderwater && this.settings.waterBubbles) {
+        this.bubbleAccum += dt;
+        if (this.bubbleAccum > 0.28) {
+          this.bubbleAccum = 0;
+          this.particles.spawnBurst(this.playerPos.x, this.playerPos.y + 1.2, this.playerPos.z, 'bubble', 2);
+        }
+      }
+      if (this.headUnderwater && this.settings.waterDrown) {
+        this.airFraction = Math.max(0, this.airFraction - dt / Math.max(4, this.settings.waterAirSec));
+        this.hudDirty = true;
+      } else if (this.airFraction < 1) {
+        this.airFraction = Math.min(1, this.airFraction + dt * 0.45);
+        this.hudDirty = true;
+      }
+
+      const waterDrag = this.inWater ? 0.68 : 1.0;
+      const speed = 5.6 * moveMult * waterDrag * this.settings.walkSpeed * dt;
       const dx = (Math.sin(this.playerYaw) * fwd + Math.cos(this.playerYaw) * strafe) * speed;
       const dz = (-Math.cos(this.playerYaw) * fwd + Math.sin(this.playerYaw) * strafe) * speed;
 
-      // Step-up collision on X
+      // Helper for Bedrock-style edge-safe sneaking
+      const hasGroundBelow = (px: number, pz: number): boolean => {
+        if (this.playerPos.y <= 0.15) return true;
+        const gx = Math.floor(px + this.mapSize / 2);
+        const gz = Math.floor(pz + this.mapDepth / 2);
+        const gy = Math.floor(this.playerPos.y / PLATE_HEIGHT - 0.12);
+        if (gy < 0) return true;
+        return this.cells.has(cellKey(gx, gy, gz));
+      };
+
+      const oldX = this.playerPos.x;
       this.playerPos.x += dx;
       if (this.collidesPlayer(this.playerPos)) {
         this.playerPos.y += PLATE_HEIGHT + 0.02;
         if (Math.abs(this.playerVy) > 0.2 || this.collidesPlayer(this.playerPos)) {
           this.playerPos.y -= PLATE_HEIGHT + 0.02;
-          this.playerPos.x -= dx;
+          this.playerPos.x = oldX;
         }
+      } else if (sneaking && this.settings.edgeSafe && !this.flyMode && !this.inWater && Math.abs(this.playerVy) < 0.05) {
+        if (!hasGroundBelow(this.playerPos.x, this.playerPos.z)) this.playerPos.x = oldX;
       }
-      // Step-up collision on Z
+
+      const oldZ = this.playerPos.z;
       this.playerPos.z += dz;
       if (this.collidesPlayer(this.playerPos)) {
         this.playerPos.y += PLATE_HEIGHT + 0.02;
         if (Math.abs(this.playerVy) > 0.2 || this.collidesPlayer(this.playerPos)) {
           this.playerPos.y -= PLATE_HEIGHT + 0.02;
-          this.playerPos.z -= dz;
+          this.playerPos.z = oldZ;
         }
+      } else if (sneaking && this.settings.edgeSafe && !this.flyMode && !this.inWater && Math.abs(this.playerVy) < 0.05) {
+        if (!hasGroundBelow(this.playerPos.x, this.playerPos.z)) this.playerPos.z = oldZ;
       }
 
       if (this.flyMode) {
         this.playerVy = (this.keys.has('Space') ? 7 : 0) - (this.keys.has('ControlLeft') ? 7 : 0);
+      } else if (this.inWater) {
+        const swimUp = this.keys.has('Space') ? 4.4 : sneaking ? -3.8 : -1.0;
+        this.playerVy = THREE.MathUtils.damp(this.playerVy, swimUp, 4.5, dt);
       } else {
         this.playerVy -= 26 * dt;
       }
@@ -2602,15 +3043,63 @@ export class WorldEngine {
       if (this.playerPos.y < 0) {
         this.playerPos.y = 0;
         this.playerVy = 0;
+        this.doubleJumpReady = true;
       } else if (this.collidesPlayer(this.playerPos)) {
         this.playerPos.y =
           this.playerVy < 0 ? Math.ceil(this.playerPos.y / PLATE_HEIGHT - 0.02) * PLATE_HEIGHT : prevY;
+        if (this.playerVy < 0) this.doubleJumpReady = true;
         this.playerVy = 0;
       }
 
-      this.camera.position.set(this.playerPos.x, this.playerPos.y + this.settings.eyeHeight, this.playerPos.z);
-      this.camera.rotation.set(this.playerPitch, -this.playerYaw, 0, 'YXZ');
+      const movingSpeed = Math.hypot(fwd, strafe) * 5.6 * moveMult;
+      const heldGeo = getShapeGeometry(this.brush.s, this.brush.e);
+      const eyeY = this.playerPos.y + this.settings.eyeHeight * (sneaking && !this.inWater ? 0.82 : 1.0);
+
+      // Avatar rig & 1st/3rd/2nd person camera positioning
+      this.avatar.root.position.copy(this.playerPos);
+      this.avatar.root.rotation.y = -this.playerYaw;
+      this.avatar.update({
+        dt,
+        movingSpeed,
+        sneaking,
+        swimming: this.inWater,
+        headPitch: this.playerPitch,
+        swingPhase: this.swingPhase,
+        bobIntensity: this.settings.bobIntensity,
+        heldColor: this.brush.c,
+        heldGeo,
+      });
+
+      if (this.settings.viewMode === 'first') {
+        this.avatar.root.visible = false;
+        this.fpHand.group.visible = true;
+        this.fpHand.update({
+          dt,
+          movingSpeed,
+          swingPhase: this.swingPhase,
+          bobIntensity: this.settings.bobIntensity,
+          heldColor: this.brush.c,
+          heldGeo,
+        });
+        const bobY = movingSpeed > 0.2 && !this.flyMode && !this.inWater
+          ? Math.sin(performance.now() * 0.011) * 0.04 * this.settings.bobIntensity
+          : 0;
+        this.camera.position.set(this.playerPos.x, eyeY + bobY, this.playerPos.z);
+        this.camera.rotation.set(this.playerPitch, -this.playerYaw, 0, 'YXZ');
+      } else {
+        this.avatar.root.visible = true;
+        this.fpHand.group.visible = false;
+        const dist = 6.8;
+        const dirSign = this.settings.viewMode === 'third' ? -1 : 1;
+        const camX = this.playerPos.x + Math.sin(this.playerYaw) * dist * dirSign;
+        const camZ = this.playerPos.z - Math.cos(this.playerYaw) * dist * dirSign;
+        const camY = eyeY + 1.65 - Math.sin(this.playerPitch) * (dirSign === -1 ? 2.0 : -1.2);
+        this.camera.position.set(camX, Math.max(0.5, camY), camZ);
+        this.camera.lookAt(this.playerPos.x, eyeY - 0.1, this.playerPos.z);
+      }
     } else {
+      this.avatar.root.visible = false;
+      this.fpHand.group.visible = false;
       if (this.settings.autoOrbit) {
         this.orbit.yaw += dt * 0.14;
       }
@@ -2775,6 +3264,14 @@ export class WorldEngine {
     this.resizeObserver?.disconnect();
 
     this.exitPointerLock();
+    this.avatar.dispose();
+    this.fpHand.dispose();
+    this.particles.dispose();
+    if (this.waterMesh) {
+      this.waterMesh.geometry.dispose();
+      this.waterMesh = null;
+    }
+    this.waterMat?.dispose();
     sound.dispose();
     this.composer?.dispose();
     this.envTexture?.dispose();

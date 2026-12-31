@@ -6,6 +6,7 @@ import { InventoryModal } from './components/InventoryModal';
 import { RadialMenu } from './components/RadialMenu';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { StartOverlay } from './components/StartOverlay';
+import { StructureModal } from './components/StructureModal';
 import { ToolRail } from './components/ToolRail';
 import { TopBar } from './components/TopBar';
 import {
@@ -61,6 +62,13 @@ const INITIAL_HUD: HudSnapshot = {
   pointerLocked: false,
   hasAutosave: false,
   hasManualSave: false,
+  viewMode: 'first',
+  inWater: false,
+  headUnderwater: false,
+  airFraction: 1,
+  isProcedural: false,
+  seaLevel: 0,
+  activeBiome: 'Oficina',
 };
 
 export default function App() {
@@ -77,6 +85,7 @@ export default function App() {
   const [uiHidden, setUiHidden] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [listOpen, setListOpen] = useState(false);
+  const [structuresOpen, setStructuresOpen] = useState(false);
   const [favorites, setFavorites] = useState<number[]>(loadFavorites);
   const [recents, setRecents] = useState<number[]>([]);
 
@@ -125,20 +134,31 @@ export default function App() {
         setRadialMode(null);
         setConfirmClear(false);
         setListOpen(false);
+        setStructuresOpen(false);
         return;
       }
       const engine = engineRef.current;
       if (!engine || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.key === 'F7' && hud.screen === 'playing') {
+        e.preventDefault();
+        engine.exitPointerLock();
+        setStructuresOpen((v) => !v);
+        setInventoryOpen(false);
+        setSettingsOpen(false);
+        return;
+      }
       const k = e.key.toLowerCase();
       if (k === 'y') {
         engine.exitPointerLock();
         setSettingsOpen((v) => !v);
         setInventoryOpen(false);
+        setStructuresOpen(false);
       } else if (hud.screen === 'playing') {
         if (k === 'e') {
           engine.exitPointerLock();
           setInventoryOpen((v) => !v);
           setSettingsOpen(false);
+          setStructuresOpen(false);
         } else if (k === 't') {
           engine.exitPointerLock();
           setRadialMode((m) => (m === 'tools' ? null : 'tools'));
@@ -221,6 +241,17 @@ export default function App() {
         />
       )}
 
+      {/* Underwater translucent overlay */}
+      {hud.screen === 'playing' && hud.walkMode && hud.headUnderwater && settings.waterOverlay && (
+        <div
+          className="pointer-events-none fixed inset-0 z-10"
+          style={{
+            background:
+              'linear-gradient(180deg, rgba(18, 92, 148, 0.42) 0%, rgba(8, 52, 92, 0.56) 100%)',
+          }}
+        />
+      )}
+
       {/* Hidden file input for JSON import */}
       <input
         ref={fileInputRef}
@@ -286,6 +317,12 @@ export default function App() {
               </div>
               <div className="text-[var(--ink-muted)] tabular-nums mt-0.5 flex items-center gap-1.5 truncate">
                 <span className="truncate max-w-[100px]">{hud.activeWorldName}</span>
+                {hud.isProcedural && (
+                  <>
+                    <span>·</span>
+                    <span className="truncate max-w-[78px]">{hud.activeBiome}</span>
+                  </>
+                )}
                 <span>·</span>
                 <span>{hud.brickCount} pç</span>
                 <span>·</span>
@@ -301,8 +338,8 @@ export default function App() {
                 {hud.toast
                   ? hud.toast
                   : hud.walkMode
-                  ? 'WASD anda · Espaço pula (2× voa) · C zoom · Tab sai'
-                  : 'F gira · G inclina · Z encaixe · C zoom · T menu · N texturas'}
+                  ? 'WASD · Espaço pula/nada · R câmera · F7 estruturas · Tab sai'
+                  : 'F gira · G inclina · Z encaixe · C zoom · F7 estruturas'}
               </div>
             </div>
           )}
@@ -319,6 +356,13 @@ export default function App() {
                 setSettingsOpen(false);
               }}
               onWalkToggle={() => engineRef.current?.toggleWalkMode()}
+              onCycleView={() => engineRef.current?.cycleViewMode()}
+              onStructures={() => {
+                engineRef.current?.exitPointerLock();
+                setStructuresOpen((v) => !v);
+                setInventoryOpen(false);
+                setSettingsOpen(false);
+              }}
               onUndo={() => engineRef.current?.undo()}
               onRedo={() => engineRef.current?.redo()}
               onMirror={() => engineRef.current?.toggleMirror()}
@@ -329,6 +373,7 @@ export default function App() {
                 engineRef.current?.exitPointerLock();
                 setSettingsOpen((v) => !v);
                 setInventoryOpen(false);
+                setStructuresOpen(false);
               }}
               onSave={() => {
                 engineRef.current?.saveManual();
@@ -346,6 +391,7 @@ export default function App() {
               onNewMap={() => {
                 setInventoryOpen(false);
                 setSettingsOpen(false);
+                setStructuresOpen(false);
                 setRadialMode(null);
                 engineRef.current?.returnToTitle();
                 refreshWorlds();
@@ -413,6 +459,39 @@ export default function App() {
             </button>
           )}
 
+          {/* Camera View Mode Badge in Walk Mode when in 2nd/3rd person */}
+          {hud.walkMode && hud.viewMode !== 'first' && (
+            <button
+              type="button"
+              onClick={() => engineRef.current?.cycleViewMode()}
+              className="fixed top-14 right-2.5 z-20 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)] shadow-lg cursor-pointer"
+            >
+              {hud.viewMode === 'third' ? '3ª costas (R)' : '2ª frente (R)'}
+            </button>
+          )}
+
+          {/* Breath / Air Bubbles Bar when head is underwater */}
+          {hud.walkMode && hud.headUnderwater && settings.waterDrown && (
+            <div
+              aria-label="Fôlego"
+              className="fixed bottom-20 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 rounded-xl border border-sky-300/40 bg-[#07263f]/80 px-2.5 py-1.5 pointer-events-none shadow-lg"
+            >
+              {Array.from({ length: 10 }).map((_, idx) => {
+                const filled = (idx + 0.5) / 10 <= hud.airFraction;
+                return (
+                  <span
+                    key={idx}
+                    className={`w-2.5 h-2.5 rounded-full border ${
+                      filled
+                        ? 'bg-sky-300 border-white/80'
+                        : 'bg-transparent border-sky-300/35'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+          )}
+
           {/* Optional FPS badge */}
           {settings.showFps && (
             <div className="fixed bottom-2.5 right-2.5 z-20 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-muted)] tabular-nums pointer-events-none">
@@ -444,8 +523,18 @@ export default function App() {
           settings={settings}
           isMenu={hud.screen === 'title'}
           onUpdate={updateSettings}
+          onUploadSkin={(dataUrl) => engineRef.current?.uploadAvatarSkin(dataUrl)}
           onReset={resetSettings}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {/* Procedural Structure Builder Modal (F7) */}
+      {structuresOpen && hud.screen === 'playing' && (
+        <StructureModal
+          onBuild={(opts) => engineRef.current?.buildStructure(opts)}
+          onFlatten={(radius) => engineRef.current?.flattenTerrain(radius)}
+          onClose={() => setStructuresOpen(false)}
         />
       )}
 

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Maximize, RotateCcw, Sparkles, Volume2, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Maximize, RotateCcw, Sparkles, Upload, Volume2, X } from 'lucide-react';
 import { sound } from '../core/audio';
 import {
   AMBIENT_MODES,
@@ -13,13 +13,14 @@ import {
   TIME_PRESETS,
 } from '../core/catalog';
 import { timeLabelForHour } from '../core/voxelMath';
-import type { CloudStyle, GameSettings, GhostColorMode, SettingsTab } from '../core/types';
+import type { CloudStyle, GameSettings, GhostColorMode, SettingsTab, WalkViewMode } from '../core/types';
 import { CrosshairSvg } from './Icons';
 
 interface SettingsDrawerProps {
   settings: GameSettings;
   isMenu: boolean;
   onUpdate: (patch: Partial<GameSettings>) => void;
+  onUploadSkin?: (dataUrl: string) => void;
   onReset: () => void;
   onClose: () => void;
 }
@@ -29,8 +30,10 @@ const TABS: SettingsTab[] = [
   'Shaders',
   'Céu',
   'Luz',
+  'Água',
   'Mira',
   'Colocação',
+  'Caminhar',
   'Sons',
   'Mundo',
   'Câmera',
@@ -183,10 +186,12 @@ export function SettingsDrawer({
   settings,
   isMenu,
   onUpdate,
+  onUploadSkin,
   onReset,
   onClose,
 }: SettingsDrawerProps) {
   const [tab, setTab] = useState<SettingsTab>('Geral');
+  const skinInputRef = useRef<HTMLInputElement | null>(null);
 
   const toggleFullscreen = () => {
     if (document.fullscreenElement) {
@@ -226,13 +231,13 @@ export function SettingsDrawer({
           </button>
         </div>
 
-        <nav className="grid grid-cols-5 gap-1" aria-label="Abas de configuração">
+        <nav className="grid grid-cols-4 gap-1" aria-label="Abas de configuração">
           {TABS.map((t) => (
             <button
               key={t}
               type="button"
               onClick={() => setTab(t)}
-              className={`py-1.5 px-1 rounded-lg text-[10px] font-semibold truncate transition-colors cursor-pointer ${
+              className={`py-1.5 px-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                 tab === t
                   ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
                   : 'bg-[var(--surface-muted)] text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-hover)]'
@@ -449,6 +454,68 @@ export function SettingsDrawer({
               step={0.05}
               format={(v) => `${Math.round(v * 100)}%`}
               onChange={(exposure) => onUpdate({ exposure })}
+            />
+
+            <SectionTitle>Efeitos de câmera e óptica</SectionTitle>
+            <ToggleRow
+              label="Reflexos em tela (SSR)"
+              checked={settings.ssr}
+              onChange={(ssr) => onUpdate({ ssr })}
+            />
+            <ToggleRow
+              label="Iluminação global (RTGI)"
+              checked={settings.rtgi}
+              onChange={(rtgi) => onUpdate({ rtgi })}
+            />
+            <ToggleRow
+              label="Sombras de contato"
+              checked={settings.contactShadows}
+              onChange={(contactShadows) => onUpdate({ contactShadows })}
+            />
+            <SliderRow
+              label="Nitidez (Sharpen)"
+              value={settings.sharpen}
+              min={0}
+              max={1}
+              step={0.05}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(sharpen) => onUpdate({ sharpen })}
+            />
+            <SliderRow
+              label="Aberração cromática"
+              value={settings.chromaticAberration}
+              min={0}
+              max={1}
+              step={0.05}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(chromaticAberration) => onUpdate({ chromaticAberration })}
+            />
+            <SliderRow
+              label="Granulação cinema"
+              value={settings.grain}
+              min={0}
+              max={0.6}
+              step={0.02}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(grain) => onUpdate({ grain })}
+            />
+            <SliderRow
+              label="Reflexo de lente"
+              value={settings.lensFlare}
+              min={0}
+              max={1}
+              step={0.05}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(lensFlare) => onUpdate({ lensFlare })}
+            />
+            <SliderRow
+              label="Miniatura / DOF"
+              value={settings.dof}
+              min={0}
+              max={1}
+              step={0.05}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(dof) => onUpdate({ dof })}
             />
           </>
         )}
@@ -689,6 +756,54 @@ export function SettingsDrawer({
               step={0.1}
               format={(v) => `${v.toFixed(1)}×`}
               onChange={(bumpStrength) => onUpdate({ bumpStrength })}
+            />
+          </>
+        )}
+
+        {tab === 'Água' && (
+          <>
+            <SectionTitle>Superfície e ondas</SectionTitle>
+            <ToggleRow
+              label="Água realista animada"
+              checked={settings.realisticWater}
+              onChange={(realisticWater) => onUpdate({ realisticWater })}
+            />
+            <SliderRow
+              label="Claridade da água"
+              value={settings.waterClarity}
+              min={0.2}
+              max={1.0}
+              step={0.05}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(waterClarity) => onUpdate({ waterClarity })}
+            />
+
+            <SectionTitle>Imersão submersa</SectionTitle>
+            <ToggleRow
+              label="Sobreposição azul submersa"
+              checked={settings.waterOverlay}
+              onChange={(waterOverlay) => onUpdate({ waterOverlay })}
+            />
+            <ToggleRow
+              label="Bolhas submersas"
+              checked={settings.waterBubbles}
+              onChange={(waterBubbles) => onUpdate({ waterBubbles })}
+            />
+
+            <SectionTitle>Nado e respiração</SectionTitle>
+            <ToggleRow
+              label="Medidor de fôlego"
+              checked={settings.waterDrown}
+              onChange={(waterDrown) => onUpdate({ waterDrown })}
+            />
+            <SliderRow
+              label="Segundos de ar"
+              value={settings.waterAirSec}
+              min={5}
+              max={45}
+              step={1}
+              format={(v) => `${Math.round(v)}s`}
+              onChange={(waterAirSec) => onUpdate({ waterAirSec })}
             />
           </>
         )}
@@ -937,6 +1052,110 @@ export function SettingsDrawer({
           </>
         )}
 
+        {tab === 'Caminhar' && (
+          <>
+            <SectionTitle>Câmera e avatar</SectionTitle>
+            <SegmentedRow
+              label="Modo de visão (tecla R)"
+              options={['1ª pessoa', '3ª costas', '2ª frente']}
+              activeIndex={settings.viewMode === 'first' ? 0 : settings.viewMode === 'third' ? 1 : 2}
+              onSelect={(idx) => {
+                const viewMode: WalkViewMode = idx === 0 ? 'first' : idx === 1 ? 'third' : 'second';
+                onUpdate({ viewMode });
+              }}
+            />
+            {onUploadSkin && (
+              <div className="py-1.5">
+                <input
+                  ref={skinInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        if (typeof reader.result === 'string') onUploadSkin(reader.result);
+                      };
+                      reader.readAsDataURL(file);
+                    }
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => skinInputRef.current?.click()}
+                  className="w-full h-9 rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] text-xs font-semibold text-[var(--ink)] flex items-center justify-center gap-2 hover:border-[var(--accent)] cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Enviar skin do boneco (PNG)
+                </button>
+              </div>
+            )}
+
+            <SectionTitle>Controles estilo Bedrock</SectionTitle>
+            <ToggleRow
+              label="Proteção de borda (Shift)"
+              checked={settings.edgeSafe}
+              onChange={(edgeSafe) => onUpdate({ edgeSafe })}
+            />
+            <ToggleRow
+              label="Assistência no ar (construir)"
+              checked={settings.airAssist}
+              onChange={(airAssist) => onUpdate({ airAssist })}
+            />
+            <ToggleRow
+              label="Pulo duplo"
+              checked={settings.doubleJump}
+              onChange={(doubleJump) => onUpdate({ doubleJump })}
+            />
+            <SliderRow
+              label="Altura do pulo duplo"
+              value={settings.doubleJumpHeight}
+              min={0.6}
+              max={2.2}
+              step={0.1}
+              format={(v) => `${v.toFixed(1)}×`}
+              onChange={(doubleJumpHeight) => onUpdate({ doubleJumpHeight })}
+            />
+            <ToggleRow
+              label="Partículas ao pular"
+              checked={settings.jumpParticles}
+              onChange={(jumpParticles) => onUpdate({ jumpParticles })}
+            />
+
+            <SectionTitle>Dinâmica de movimento</SectionTitle>
+            <SliderRow
+              label="Multiplicador de corrida"
+              value={settings.sprintMult}
+              min={1.1}
+              max={2.6}
+              step={0.1}
+              format={(v) => `${v.toFixed(1)}×`}
+              onChange={(sprintMult) => onUpdate({ sprintMult })}
+            />
+            <SliderRow
+              label="Multiplicador de voo"
+              value={settings.flyMult}
+              min={0.8}
+              max={3.5}
+              step={0.1}
+              format={(v) => `${v.toFixed(1)}×`}
+              onChange={(flyMult) => onUpdate({ flyMult })}
+            />
+            <SliderRow
+              label="Balanço ao andar"
+              value={settings.bobIntensity}
+              min={0}
+              max={2.0}
+              step={0.1}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(bobIntensity) => onUpdate({ bobIntensity })}
+            />
+          </>
+        )}
+
         {tab === 'Sons' && (
           <>
             <SectionTitle>Sons dos blocos</SectionTitle>
@@ -1066,6 +1285,11 @@ export function SettingsDrawer({
               label="Grade guia sobre o mapa"
               checked={settings.showGrid}
               onChange={(showGrid) => onUpdate({ showGrid })}
+            />
+            <ToggleRow
+              label="Blocos LEGO ocos (realistas)"
+              checked={settings.hollowBricks}
+              onChange={(hollowBricks) => onUpdate({ hollowBricks })}
             />
 
             <SectionTitle>Névoa atmosférica</SectionTitle>

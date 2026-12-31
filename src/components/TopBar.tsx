@@ -1,5 +1,6 @@
 import {
   Camera,
+  Castle,
   Download,
   Eye,
   EyeOff,
@@ -17,6 +18,7 @@ import {
   Trash2,
   Undo2,
   Upload,
+  UserRound,
   ZoomIn,
 } from 'lucide-react';
 import type { HudSnapshot } from '../core/types';
@@ -27,6 +29,8 @@ interface TopBarProps {
   uiScale: number;
   onInventory: () => void;
   onWalkToggle: () => void;
+  onCycleView: () => void;
+  onStructures: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onMirror: () => void;
@@ -60,6 +64,8 @@ export function TopBar({
   uiScale,
   onInventory,
   onWalkToggle,
+  onCycleView,
+  onStructures,
   onUndo,
   onRedo,
   onMirror,
@@ -78,9 +84,14 @@ export function TopBar({
 }: TopBarProps) {
   const isNight = hud.hour < 6 || hud.hour >= 19.5;
 
+  const viewLabel = hud.viewMode === 'first' ? '1ª' : hud.viewMode === 'third' ? '3ª' : '2ª';
   const actions: ActionBtn[] = [
     { key: 'inv', label: 'Inventário (E)', icon: <Grid className="w-4 h-4" />, onClick: onInventory },
+    { key: 'struct', label: 'Estruturas LEGO (F7)', icon: <Castle className="w-4 h-4" />, onClick: onStructures },
     { key: 'walk', label: hud.walkMode ? 'Sair do caminhar (Tab)' : 'Caminhar (Tab)', icon: <Footprints className="w-4 h-4" />, onClick: onWalkToggle, active: hud.walkMode },
+    ...(hud.walkMode
+      ? [{ key: 'view', label: `Câmera ${viewLabel} pessoa (R)`, icon: <UserRound className="w-4 h-4" />, onClick: onCycleView, active: hud.viewMode !== 'first' }]
+      : []),
     { key: 'zoom', label: `Zoom ${hud.zoomLevel}× (C)`, icon: <ZoomIn className="w-4 h-4" />, onClick: onCycleZoom, active: hud.zoomLevel > 1 },
     { key: 'undo', label: 'Desfazer (Ctrl+Z)', icon: <Undo2 className="w-4 h-4" />, onClick: onUndo, disabled: !hud.canUndo, dividerBefore: true },
     { key: 'redo', label: 'Refazer (Ctrl+Y)', icon: <Redo2 className="w-4 h-4" />, onClick: onRedo, disabled: !hud.canRedo },

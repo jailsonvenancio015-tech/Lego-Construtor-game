@@ -223,6 +223,93 @@ export type CloudStyle = 0 | 1 | 2 | 3; // 0 suave, 1 fofas, 2 dramáticas, 3 ci
 export type GhostColorMode = 'block' | 'validity' | 'white';
 export type PlacementMode = 'face' | 'grid' | 'stack';
 export type AmbientMode = 'auto' | 'morning' | 'afternoon' | 'night' | 'custom';
+export type WalkViewMode = 'first' | 'third' | 'second';
+
+// ===== PROCEDURAL WORLD GENERATION TYPES (adapted from world_block_v63) =====
+export type WorldMode = 'standard' | 'procedural';
+
+export type ProceduralWorldType =
+  | 'normal'
+  | 'flat'
+  | 'amplified'
+  | 'islands'
+  | 'skyland'
+  | 'canyon'
+  | 'archipelago'
+  | 'caves'
+  | 'extreme'
+  | 'ocean'
+  | 'underworld';
+
+export type BiomeId =
+  | 'auto'
+  | 'ocean'
+  | 'beach'
+  | 'desert'
+  | 'badlands'
+  | 'plains'
+  | 'forest'
+  | 'flower_forest'
+  | 'cherry_grove'
+  | 'autumn'
+  | 'bamboo'
+  | 'jungle'
+  | 'taiga'
+  | 'snowy_plains'
+  | 'swamp'
+  | 'mushroom_island'
+  | 'savanna'
+  | 'mountains'
+  | 'crystal'
+  | 'volcanic';
+
+export type TreeSpecies =
+  | 'oak'
+  | 'birch'
+  | 'pine'
+  | 'jungle'
+  | 'acacia'
+  | 'cherry'
+  | 'baobab'
+  | 'giant'
+  | 'dead'
+  | 'palm'
+  | 'bamboo'
+  | 'mushroom'
+  | 'redwood'
+  | 'crystal'
+  | 'petrified'
+  | 'autumn';
+
+export interface WorldGenConfig {
+  seed: number;
+  worldType: ProceduralWorldType;
+  biomePref: BiomeId;
+  terrainScale: number; // 0.4 .. 2.2
+  seaLevel: number; // plates height (e.g. 6..24)
+  caves: boolean;
+  ravines: boolean;
+  trees: boolean;
+  structures: boolean;
+  decor: boolean;
+  floatingIslands: boolean;
+  islandDensity: number; // 0 .. 1
+  islandSize: number; // 0.5 .. 1.8
+  islandClump: number; // 0 .. 1
+}
+
+export type StructureKind = 'castle' | 'fort' | 'house' | 'tower' | 'temple' | 'village';
+
+export interface StructureOptions {
+  kind: StructureKind;
+  size: number; // 1..5
+  paletteIdx: number; // 0..23
+  moat: boolean;
+  ruin: boolean;
+  mirror: boolean;
+  rot: 0 | 1 | 2 | 3;
+  seed: number;
+}
 
 export interface GameSettings {
   theme: 'light' | 'dark' | 'system';
@@ -247,6 +334,25 @@ export interface GameSettings {
   ghostOutlineOpacity: number;
   ghostColorMode: GhostColorMode;
   ghostShowEdges: boolean;
+  // World_Block Walk Mode extras
+  viewMode: WalkViewMode;
+  edgeSafe: boolean;
+  airAssist: boolean;
+  doubleJump: boolean;
+  doubleJumpHeight: number;
+  jumpParticles: boolean;
+  sprintMult: number;
+  flyMult: number;
+  bobIntensity: number;
+  // Realistic Water extras
+  realisticWater: boolean;
+  waterOverlay: boolean;
+  waterBubbles: boolean;
+  waterDrown: boolean;
+  waterClarity: number;
+  waterAirSec: number;
+  // Brick geometry realism
+  hollowBricks: boolean;
   // Audio & Ambient Nature
   soundEnabled: boolean;
   soundVolume: number;
@@ -272,6 +378,15 @@ export interface GameSettings {
   aoStrength: number;
   specularGloss: number;
   sunRays: number;
+  // Extra Cinematic Shaders (oficina-de-blocos 4 & world_block_v63)
+  sharpen: number;
+  chromaticAberration: number;
+  grain: number;
+  lensFlare: number;
+  dof: number;
+  ssr: boolean;
+  rtgi: boolean;
+  contactShadows: boolean;
   // Lighting & Shadows
   hour: number;
   dayCycle: boolean;
@@ -326,8 +441,10 @@ export type SettingsTab =
   | 'Shaders'
   | 'Céu'
   | 'Luz'
+  | 'Água'
   | 'Mira'
   | 'Colocação'
+  | 'Caminhar'
   | 'Sons'
   | 'Mundo'
   | 'Câmera'
@@ -365,6 +482,8 @@ export interface WorldMeta {
   mapSizeX: number;
   mapSizeZ: number;
   groundType: number;
+  worldMode?: WorldMode;
+  worldGen?: WorldGenConfig;
   brickCount: number;
   createdAt: number;
   updatedAt: number;
@@ -384,6 +503,13 @@ export interface HudSnapshot {
   mirror: boolean;
   walkMode: boolean;
   flyMode: boolean;
+  viewMode: WalkViewMode;
+  inWater: boolean;
+  headUnderwater: boolean;
+  airFraction: number;
+  isProcedural: boolean;
+  seaLevel: number;
+  activeBiome: string;
   zoomLevel: ZoomLevel;
   fps: number;
   canUndo: boolean;
@@ -437,6 +563,9 @@ export interface SerializedWorld {
   icon?: WorldIconId;
   accentColor?: string;
   groundType?: number;
+  worldMode?: WorldMode;
+  worldGen?: WorldGenConfig;
+  seaLevel?: number;
   coverImage?: string;
   blocks: BlockData[];
 }

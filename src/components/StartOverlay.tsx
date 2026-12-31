@@ -1,8 +1,10 @@
 import { useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Dices,
   FolderOpen,
   ImagePlus,
+  Mountain,
   Pencil,
   Play,
   Plus,
@@ -20,12 +22,26 @@ import {
   TIME_PRESETS,
 } from '../core/catalog';
 import {
+  BIOME_DEFS,
+  DEFAULT_WORLD_GEN,
+  WORLD_TEMPLATES,
+  WORLD_TYPES,
+} from '../core/procedural';
+import {
   compressCoverImage,
   formatWorldDate,
   WORLD_ACCENT_COLORS,
   WORLD_ICONS,
 } from '../core/worlds';
-import type { GameSettings, WorldIconId, WorldMeta } from '../core/types';
+import type {
+  BiomeId,
+  GameSettings,
+  ProceduralWorldType,
+  WorldGenConfig,
+  WorldIconId,
+  WorldMeta,
+  WorldMode,
+} from '../core/types';
 import { WorldIcon } from './Icons';
 
 interface StartOverlayProps {
@@ -40,6 +56,8 @@ interface StartOverlayProps {
     icon: WorldIconId;
     accentColor: string;
     withDemo: boolean;
+    worldMode: WorldMode;
+    worldGen?: WorldGenConfig;
   }) => void;
   onOpenWorld: (id: string) => void;
   onUpdateWorld: (
@@ -76,6 +94,8 @@ export function StartOverlay({
 
   // Create world form state
   const [worldName, setWorldName] = useState('');
+  const [worldMode, setWorldMode] = useState<WorldMode>('standard');
+  const [worldGen, setWorldGen] = useState<WorldGenConfig>({ ...DEFAULT_WORLD_GEN });
   const [sizeMode, setSizeMode] = useState<'preset' | 'custom'>('preset');
   const [presetSize, setPresetSize] = useState(32);
   const [customW, setCustomW] = useState(40);
@@ -130,15 +150,20 @@ export function StartOverlay({
   };
 
   const handleCreate = () => {
-    const defaultLabel = sizeMode === 'preset' ? `Mundo ${targetW}×${targetD}` : `Mundo ${targetW}×${targetD}`;
+    const defaultLabel =
+      worldMode === 'procedural'
+        ? `Terra ${WORLD_TYPES.find((t) => t.id === worldGen.worldType)?.label ?? 'Procedural'}`
+        : `Mundo ${targetW}×${targetD}`;
     onCreateWorld({
       name: worldName.trim() || defaultLabel,
       sizeX: targetW,
       sizeZ: targetD,
       groundType,
-      icon: withDemo ? 'castle' : 'home',
-      accentColor: '#ffc629',
+      icon: worldMode === 'procedural' ? 'mountain' : withDemo ? 'castle' : 'home',
+      accentColor: worldMode === 'procedural' ? '#22c55e' : '#ffc629',
       withDemo,
+      worldMode,
+      worldGen: worldMode === 'procedural' ? worldGen : undefined,
     });
   };
 
@@ -478,6 +503,34 @@ export function StartOverlay({
                   className="h-8.5 px-3 rounded-xl border border-white/15 bg-white/8 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#ffc629]"
                 />
 
+                {/* Mode Switcher: Oficina Padrão vs Mundo Procedural */}
+                <div className="grid grid-cols-2 gap-1 bg-white/6 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setWorldMode('standard')}
+                    className={`h-7 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                      worldMode === 'standard'
+                        ? 'bg-[#ffc629] text-[#101926]'
+                        : 'text-slate-300 hover:text-white hover:bg-white/10'
+                    }`}
+                  >
+                    Oficina Padrão
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="mode-procedural-btn"
+                    onClick={() => setWorldMode('procedural')}
+                    className={`h-7 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer ${
+                      worldMode === 'procedural'
+                        ? 'bg-[#22c55e] text-[#081510]'
+                        : 'text-slate-300 hover:text-white hover:bg-white/10'
+                    }`}
+                  >
+                    <Mountain className="w-3.5 h-3.5" />
+                    Mundo Procedural
+                  </button>
+                </div>
+
                 {/* Preset vs Custom Size */}
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between">
@@ -542,65 +595,200 @@ export function StartOverlay({
                   )}
                 </div>
 
-                {/* Ground & Starter */}
-                <div className="flex flex-col gap-2">
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[10px] font-medium text-slate-400">Chão</span>
-                    <div className="grid grid-cols-3 gap-1">
-                      {GROUND_TYPES.map((g, idx) => (
+                {worldMode === 'standard' ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[10px] font-medium text-slate-400">Chão</span>
+                      <div className="grid grid-cols-3 gap-1">
+                        {GROUND_TYPES.map((g, idx) => (
+                          <button
+                            key={g.label}
+                            type="button"
+                            onClick={() => setGroundType(idx)}
+                            className={`h-7 rounded-lg text-[10px] font-medium truncate px-1 cursor-pointer ${
+                              groundType === idx
+                                ? 'bg-[#ffc629] text-[#101926] font-semibold'
+                                : 'border border-white/12 bg-white/6 text-slate-200 hover:bg-white/12'
+                            }`}
+                          >
+                            {g.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[10px] font-medium text-slate-400">Início</span>
+                      <div className="grid grid-cols-2 gap-1">
                         <button
-                          key={g.label}
                           type="button"
-                          onClick={() => setGroundType(idx)}
-                          className={`h-7 rounded-lg text-[10px] font-medium truncate px-1 cursor-pointer ${
-                            groundType === idx
+                          onClick={() => setWithDemo(false)}
+                          className={`h-7 rounded-lg text-[10px] font-medium cursor-pointer ${
+                            !withDemo
                               ? 'bg-[#ffc629] text-[#101926] font-semibold'
                               : 'border border-white/12 bg-white/6 text-slate-200 hover:bg-white/12'
                           }`}
                         >
-                          {g.label}
+                          Terreno vazio
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWithDemo(true)}
+                          className={`h-7 rounded-lg text-[10px] font-medium cursor-pointer ${
+                            withDemo
+                              ? 'bg-[#ffc629] text-[#101926] font-semibold'
+                              : 'border border-white/12 bg-white/6 text-slate-200 hover:bg-white/12'
+                          }`}
+                        >
+                          Vila de exemplo
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/6 p-2.5">
+                    {/* Quick templates */}
+                    <div className="grid grid-cols-3 gap-1">
+                      {WORLD_TEMPLATES.map((tpl) => (
+                        <button
+                          key={tpl.label}
+                          type="button"
+                          onClick={() => setWorldGen((g) => ({ ...g, ...tpl.patch }))}
+                          className="h-6 rounded-md border border-white/12 bg-white/8 text-[10px] font-medium text-slate-100 hover:border-[#22c55e] cursor-pointer truncate px-1"
+                        >
+                          {tpl.label}
                         </button>
                       ))}
                     </div>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[10px] font-medium text-slate-400">Início</span>
-                    <div className="grid grid-cols-2 gap-1">
+
+                    {/* Seed */}
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] text-slate-300 w-9">Seed</span>
+                      <input
+                        type="number"
+                        value={worldGen.seed}
+                        onChange={(e) => setWorldGen((g) => ({ ...g, seed: Number(e.target.value) || 1 }))}
+                        className="flex-1 h-7 px-2 rounded-lg border border-white/15 bg-[#0a1322] text-[11px] text-white tabular-nums focus:outline-none focus:border-[#22c55e]"
+                      />
                       <button
                         type="button"
-                        onClick={() => setWithDemo(false)}
-                        className={`h-7 rounded-lg text-[10px] font-medium cursor-pointer ${
-                          !withDemo
-                            ? 'bg-[#ffc629] text-[#101926] font-semibold'
-                            : 'border border-white/12 bg-white/6 text-slate-200 hover:bg-white/12'
-                        }`}
+                        aria-label="Sortear seed"
+                        onClick={() => setWorldGen((g) => ({ ...g, seed: Math.floor(Math.random() * 999999) }))}
+                        className="h-7 w-7 rounded-lg border border-white/15 bg-white/8 flex items-center justify-center hover:border-[#22c55e] cursor-pointer"
                       >
-                        Terreno vazio
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setWithDemo(true)}
-                        className={`h-7 rounded-lg text-[10px] font-medium cursor-pointer ${
-                          withDemo
-                            ? 'bg-[#ffc629] text-[#101926] font-semibold'
-                            : 'border border-white/12 bg-white/6 text-slate-200 hover:bg-white/12'
-                        }`}
-                      >
-                        Vila de exemplo
+                        <Dices className="w-3.5 h-3.5" />
                       </button>
                     </div>
+
+                    {/* World type & Biome */}
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[9px] text-slate-400">Tipo de terreno</span>
+                        <select
+                          value={worldGen.worldType}
+                          onChange={(e) => setWorldGen((g) => ({ ...g, worldType: e.target.value as ProceduralWorldType }))}
+                          className="h-7 px-1.5 rounded-lg border border-white/15 bg-[#0a1322] text-[11px] text-white focus:outline-none focus:border-[#22c55e]"
+                        >
+                          {WORLD_TYPES.map((t) => (
+                            <option key={t.id} value={t.id}>{t.label}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-[9px] text-slate-400">Bioma</span>
+                        <select
+                          value={worldGen.biomePref}
+                          onChange={(e) => setWorldGen((g) => ({ ...g, biomePref: e.target.value as BiomeId }))}
+                          className="h-7 px-1.5 rounded-lg border border-white/15 bg-[#0a1322] text-[11px] text-white focus:outline-none focus:border-[#22c55e]"
+                        >
+                          <option value="auto">Automático (variado)</option>
+                          {BIOME_DEFS.map((b) => (
+                            <option key={b.id} value={b.id}>{b.label}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    {/* Terrain DNA Sliders */}
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="flex flex-col gap-0.5">
+                        <div className="flex justify-between text-[9px] text-slate-300">
+                          <span>Relevo</span>
+                          <span className="tabular-nums">{worldGen.terrainScale.toFixed(1)}×</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.5}
+                          max={2.0}
+                          step={0.1}
+                          value={worldGen.terrainScale}
+                          onChange={(e) => setWorldGen((g) => ({ ...g, terrainScale: Number(e.target.value) }))}
+                          className="studio-slider"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-0.5">
+                        <div className="flex justify-between text-[9px] text-slate-300">
+                          <span>Nível água</span>
+                          <span className="tabular-nums">{worldGen.seaLevel}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={6}
+                          max={22}
+                          step={1}
+                          value={worldGen.seaLevel}
+                          onChange={(e) => setWorldGen((g) => ({ ...g, seaLevel: Number(e.target.value) }))}
+                          className="studio-slider"
+                        />
+                      </label>
+                    </div>
+
+                    {/* Feature Toggles */}
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          ['trees', 'Árvores'],
+                          ['caves', 'Cavernas'],
+                          ['ravines', 'Ravinas'],
+                          ['structures', 'Estruturas'],
+                          ['decor', 'Decoração'],
+                          ['floatingIslands', 'Ilhas céu'],
+                        ] as const
+                      ).map(([key, label]) => {
+                        const on = worldGen[key];
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setWorldGen((g) => ({ ...g, [key]: !g[key] }))}
+                            className={`h-6 rounded-md text-[10px] font-medium border cursor-pointer ${
+                              on
+                                ? 'bg-[#22c55e]/25 border-[#22c55e] text-emerald-100'
+                                : 'bg-white/5 border-white/10 text-slate-400'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {/* Primary Create Button */}
                 <button
                   type="button"
                   data-start="true"
                   onClick={handleCreate}
-                  className="w-full h-10 rounded-xl bg-[#ffc629] text-[#101926] font-semibold text-sm flex items-center justify-center gap-2 hover:bg-[#ffd154] cursor-pointer"
+                  className={`w-full h-10 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer ${
+                    worldMode === 'procedural'
+                      ? 'bg-[#22c55e] text-[#081510] hover:bg-[#34d36c]'
+                      : 'bg-[#ffc629] text-[#101926] hover:bg-[#ffd154]'
+                  }`}
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  Criar e jogar ({targetW}×{targetD})
+                  {worldMode === 'procedural'
+                    ? `Gerar mundo (${targetW}×${targetD})`
+                    : `Criar e jogar (${targetW}×${targetD})`}
                 </button>
               </div>
             )}

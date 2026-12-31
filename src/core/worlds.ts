@@ -107,10 +107,10 @@ function migrateLegacySaveIfNeeded(): void {
   }
 }
 
-export function saveWorldRecord(meta: WorldMeta, blocks: BlockData[]): boolean {
+export function saveWorldRecord(meta: WorldMeta, blocks: BlockData[], seaLevel?: number): boolean {
   try {
     const payload: SerializedWorld = {
-      version: 3,
+      version: 4,
       mapSize: meta.mapSizeX,
       mapSizeX: meta.mapSizeX,
       mapSizeZ: meta.mapSizeZ,
@@ -118,6 +118,9 @@ export function saveWorldRecord(meta: WorldMeta, blocks: BlockData[]): boolean {
       icon: meta.icon,
       accentColor: meta.accentColor,
       groundType: meta.groundType,
+      worldMode: meta.worldMode,
+      worldGen: meta.worldGen,
+      seaLevel,
       blocks,
     };
     localStorage.setItem(WORLD_DATA_PREFIX + meta.id, JSON.stringify(payload));

@@ -2,8 +2,19 @@ import * as THREE from 'three';
 import { PLATE_HEIGHT, SHAPES } from './catalog';
 import type { StudStyle } from './types';
 
+let useHollowBricks = true;
 const geometryCache = new Map<string, THREE.BufferGeometry>();
 const edgesCache = new Map<string, THREE.EdgesGeometry>();
+
+export function setHollowBricksEnabled(enabled: boolean): void {
+  if (useHollowBricks === enabled) return;
+  useHollowBricks = enabled;
+  disposeAllGeometries();
+}
+
+export function getHollowBricksEnabled(): boolean {
+  return useHollowBricks;
+}
 
 function normalizeToNonIndexed(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   const g = geo.index ? geo.toNonIndexed() : geo;
@@ -73,7 +84,7 @@ function hollowTube(
   px = 0,
   py = 0,
   pz = 0,
-  segments = 20
+  segments = 18
 ): THREE.BufferGeometry {
   const pts = [
     new THREE.Vector2(ri, -h / 2),
@@ -90,11 +101,13 @@ function hollowTube(
 
 /**
  * Generates and caches the exact BufferGeometry for any shape + stud style.
- * Guarantees outward-facing normals, exact bounding alignment, and zero flipped faces.
+ * Supports authentic hollow LEGO brick undersides: perimeter walls, coupling tubes (w>1 && d>1),
+ * center pins (1xN / Nx1), hollow cylinders, hollow cones, hollowed slopes, and hollow studs (e==1).
  */
 export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): THREE.BufferGeometry {
   const safeIdx = Math.max(0, Math.min(SHAPES.length - 1, shapeIndex));
-  const key = `${safeIdx}_${studStyle}`;
+  const hollowFlag = useHollowBricks ? 1 : 0;
+  const key = `${safeIdx}_${studStyle}_${hollowFlag}`;
   const cached = geometryCache.get(key);
   if (cached) return cached;
 
@@ -112,16 +125,16 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
     q.translate(px, py, pz);
     g.push(q);
   };
-  const Cyl = (rt: number, rb: number, hh: number, px = 0, py = 0, pz = 0, seg = 18) => {
+  const Cyl = (rt: number, rb: number, hh: number, px = 0, py = 0, pz = 0, seg = 16) => {
     const q = new THREE.CylinderGeometry(rt, rb, hh, seg);
     q.translate(px, py, pz);
     g.push(q);
   };
   const addStud = (px: number, pz: number, py = y + 0.09) => {
     if (studStyle === 1) {
-      g.push(hollowTube(0.29, 0.17, 0.18, px, py, pz, 14));
+      g.push(hollowTube(0.29, 0.17, 0.18, px, py, pz, 12));
     } else {
-      Cyl(0.29, 0.29, 0.18, px, py, pz, 14);
+      Cyl(0.29, 0.29, 0.18, px, py, pz, 12);
     }
   };
   const addStudGrid = (nz = d, zOffset = 0) => {
@@ -148,9 +161,59 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
       }
     }
   };
-  const addShell = () => {
-    B(W, Y, D, 0, 0, 0);
+
+  /**
+   * True hollow LEGO underside shell:
+   * - Top plate (0.08 thick)
+   * - 4 thin perimeter walls (0.10 thick)
+   * - Underside hollow coupling tubes (ro=0.39, ri=0.29) for w>1 && d>1
+   * - Underside inner pins (r=0.16) for 1xN or Nx1 bricks
+   */
+  const addShell = (hollowOverride = useHollowBricks) => {
+    const wallT = 0.1;
+    const topT = Math.min(0.085, Y * 0.35);
+    const innerH = Y - topT;
+    if (!hollowOverride || innerH < 0.08 || Math.min(W, D) < 0.35) {
+      B(W, Y, D, 0, 0, 0);
+      return;
+    }
+
+    // Top ceiling plate
+    B(W, topT, D, 0, y - topT / 2, 0);
+
+    // 4 perimeter walls (front, back, left, right)
+    const wallCenterY = -topT / 2;
+    for (const sgn of [-1, 1]) {
+      B(W, innerH, wallT, 0, wallCenterY, sgn * (z - wallT / 2));
+      B(wallT, innerH, Math.max(0.05, D - wallT * 2), sgn * (x - wallT / 2), wallCenterY, 0);
+    }
+
+    // Limit internal tube count on giant baseplates so geometry stays fast
+    const maxInternal = 24;
+    if (w > 1 && d > 1) {
+      const totalTubes = (w - 1) * (d - 1);
+      if (totalTubes <= maxInternal) {
+        for (let a = 0; a < w - 1; a++) {
+          for (let b = 0; b < d - 1; b++) {
+            g.push(hollowTube(0.38, 0.28, innerH, a - (w - 2) / 2, wallCenterY, b - (d - 2) / 2, 10));
+          }
+        }
+      } else {
+        // Structural cross ribs on huge plates
+        B(W - wallT * 2, innerH * 0.72, 0.12, 0, -y + innerH * 0.36, 0);
+        B(0.12, innerH * 0.72, D - wallT * 2, 0, -y + innerH * 0.36, 0);
+      }
+    } else if (Math.max(w, d) > 1) {
+      const len = Math.max(w, d);
+      if (len - 1 <= maxInternal) {
+        for (let a = 0; a < len - 1; a++) {
+          const off = a - (len - 2) / 2;
+          Cyl(0.16, 0.16, innerH, w > 1 ? off : 0, wallCenterY, w > 1 ? 0 : off, 8);
+        }
+      }
+    }
   };
+
   const ramp = (pts: Array<[number, number]>, len: number, px = 0) => {
     const q = prism(pts, len);
     q.rotateY(-Math.PI / 2);
@@ -168,7 +231,35 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
       break;
     case 'slope': {
       const top = d > 1 ? -z + 1 : -z + 0.35;
-      ramp([[-z, -y], [z, -y], [z, -y + 0.16], [top, y], [-z, y]], W);
+      if (useHollowBricks && d >= 2 && w >= 1 && Y > 0.5) {
+        // Thin side walls + angled top plate + rear wall for genuine hollow slope
+        const wallT = 0.1;
+        const sidePts: Array<[number, number]> = [[-z, -y], [z, -y], [z, -y + 0.16], [top, y], [-z, y]];
+        for (const sgn of [-1, 1]) {
+          const sw = prism(sidePts, wallT);
+          sw.rotateY(-Math.PI / 2);
+          sw.translate(sgn * (x - wallT / 2), 0, 0);
+          g.push(sw);
+        }
+        // Top angled roof cap (solid skin)
+        const dx = z - top;
+        const dy = y - (-y + 0.16);
+        const slopeLen = Math.hypot(dx, dy);
+        const ang = Math.atan2(dy, dx);
+        const cap = new THREE.BoxGeometry(W, 0.14, slopeLen);
+        cap.rotateX(ang);
+        cap.translate(0, (y + (-y + 0.16)) / 2 - 0.04, (top + z) / 2);
+        g.push(cap);
+        // Back wall & flat crest
+        B(W, Y, wallT, 0, 0, -z + wallT / 2);
+        B(W, 0.1, Math.max(0.1, top - (-z)), 0, y - 0.05, (-z + top) / 2);
+        // Inner coupling tube for 2xN+ slopes
+        if (w > 1 && d > 1) {
+          g.push(hollowTube(0.36, 0.26, Y - 0.18, 0, -0.08, -z + 0.6, 10));
+        }
+      } else {
+        ramp([[-z, -y], [z, -y], [z, -y + 0.16], [top, y], [-z, y]], W);
+      }
       if (d > 1) addStudRowsBack(1);
       break;
     }
@@ -195,14 +286,41 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
       B(W, Y * 0.25, D * 0.35, 0, y - Y * 0.125, -z + D * 0.175);
       ramp([[-z + D * 0.2, y], [z, -y * 0.2], [z, -y * 0.45], [-z + D * 0.2, y - 0.28]], W);
       break;
-    case 'round':
-      Cyl(x, x, Y, 0, 0, 0, 22);
+    case 'round': {
+      if (useHollowBricks && x >= 0.42 && Y > 0.2) {
+        const wallT = Math.min(0.11, x * 0.26);
+        const topT = Math.min(0.09, Y * 0.32);
+        const innerH = Y - topT;
+        g.push(hollowTube(x, x - wallT, innerH, 0, -topT / 2, 0, 20));
+        Cyl(x, x, topT, 0, y - topT / 2, 0, 20);
+        if (w >= 2) {
+          g.push(hollowTube(0.38, 0.28, innerH, 0, -topT / 2, 0, 12));
+        }
+      } else {
+        Cyl(x, x, Y, 0, 0, 0, 20);
+      }
       addStudGrid();
       break;
+    }
     case 'cone': {
-      // Closed solid cone frustum with outward normals (fixes original inverted inner cone)
       const rt = Math.max(0.14, x * 0.35);
-      Cyl(rt, x, Y, 0, 0, 0, 24);
+      if (useHollowBricks && x >= 0.48 && Y > 0.35) {
+        const wallT = Math.min(0.1, x * 0.22);
+        const pts = [
+          new THREE.Vector2(Math.max(0.08, x - wallT), -y),
+          new THREE.Vector2(x, -y),
+          new THREE.Vector2(rt, y),
+          new THREE.Vector2(0.01, y),
+          new THREE.Vector2(0.01, y - 0.12),
+          new THREE.Vector2(Math.max(0.06, rt - wallT * 0.7), y - 0.12),
+          new THREE.Vector2(Math.max(0.08, x - wallT), -y),
+        ];
+        const lathe = new THREE.LatheGeometry(pts, 20);
+        lathe.computeVertexNormals();
+        g.push(lathe);
+      } else {
+        Cyl(rt, x, Y, 0, 0, 0, 20);
+      }
       if (studStyle !== 2) addStud(0, 0);
       break;
     }
@@ -214,15 +332,19 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
     }
     case 'dome': {
       const r = Math.min(x, z);
-      const q = new THREE.SphereGeometry(r, 24, 14, 0, Math.PI * 2, 0, Math.PI / 2);
+      const q = new THREE.SphereGeometry(r, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2);
       q.scale(x / r, Y / r, z / r);
       q.translate(0, -y, 0);
       g.push(q);
-      Cyl(x, x, 0.08, 0, -y + 0.04, 0, 24);
+      if (useHollowBricks && x >= 0.8) {
+        g.push(hollowTube(x, x - 0.12, 0.08, 0, -y + 0.04, 0, 20));
+      } else {
+        Cyl(x, x, 0.08, 0, -y + 0.04, 0, 20);
+      }
       break;
     }
     case 'halfDome': {
-      const q = new THREE.SphereGeometry(x, 20, 12, 0, Math.PI, 0, Math.PI / 2);
+      const q = new THREE.SphereGeometry(x, 18, 10, 0, Math.PI, 0, Math.PI / 2);
       q.scale(1, Y / x, z / x);
       q.rotateY(Math.PI);
       q.translate(0, -y, z * 0.5);
@@ -309,9 +431,9 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
       break;
     case 'wheel': {
       const tireR = Math.min(y - 0.22, x - 0.05);
-      const q = new THREE.TorusGeometry(tireR, 0.24, 12, 24);
+      const q = new THREE.TorusGeometry(tireR, 0.24, 10, 20);
       g.push(q);
-      const hub = new THREE.CylinderGeometry(tireR * 0.36, tireR * 0.36, 0.36, 14);
+      const hub = new THREE.CylinderGeometry(tireR * 0.36, tireR * 0.36, 0.36, 12);
       hub.rotateX(Math.PI / 2);
       g.push(hub);
       B(tireR * 1.6, 0.16, 0.24);
@@ -322,44 +444,29 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
       Cyl(0.08, 0.09, Y, -x + 0.22);
       B(W - 0.38, Math.min(1.4, Y * 0.32), 0.1, 0.15, y - Math.min(0.8, Y * 0.18));
       break;
-    case 'technic':
-      g.push(
-        prism(
-          [[-x, -y], [x, -y], [x, y], [-x, y]],
-          D,
-          (p) => {
-            for (let a = 0; a < w - 1; a++) {
-              const hx = a - (w - 2) / 2;
-              if (a === 0) p.absarc(hx, 0, 0.3, 0, Math.PI * 2, true);
-            }
-          }
-        )
-      );
-      if (w > 2) {
-        // Re-create cleanly with all holes
-        g.pop();
-        const sh = new THREE.Shape([
-          new THREE.Vector2(-x, -y),
-          new THREE.Vector2(x, -y),
-          new THREE.Vector2(x, y),
-          new THREE.Vector2(-x, y),
-        ]);
-        for (let a = 0; a < w - 1; a++) {
-          const hp = new THREE.Path();
-          hp.absarc(a - (w - 2) / 2, 0, 0.29, 0, Math.PI * 2, true);
-          sh.holes.push(hp);
-        }
-        const q = new THREE.ExtrudeGeometry(sh, { depth: D, bevelEnabled: false });
-        q.translate(0, 0, -z);
-        q.computeVertexNormals();
-        g.push(q);
+    case 'technic': {
+      const sh = new THREE.Shape([
+        new THREE.Vector2(-x, -y),
+        new THREE.Vector2(x, -y),
+        new THREE.Vector2(x, y),
+        new THREE.Vector2(-x, y),
+      ]);
+      for (let a = 0; a < Math.max(1, w - 1); a++) {
+        const hp = new THREE.Path();
+        hp.absarc(a - (Math.max(2, w) - 2) / 2, 0, 0.29, 0, Math.PI * 2, true);
+        sh.holes.push(hp);
       }
+      const q = new THREE.ExtrudeGeometry(sh, { depth: D, bevelEnabled: false });
+      q.translate(0, 0, -z);
+      q.computeVertexNormals();
+      g.push(q);
       addStudGrid();
       break;
+    }
     case 'curve': {
       const pts: Array<[number, number]> = [[-z, -y], [z, -y], [z, -y + 0.14]];
-      for (let i = 1; i <= 12; i++) {
-        const t = (i / 12) * (Math.PI / 2);
+      for (let i = 1; i <= 10; i++) {
+        const t = (i / 10) * (Math.PI / 2);
         pts.push([z - (2 * z - 0.85) * Math.sin(t), -y + 0.14 + (Y - 0.14) * Math.pow(1 - Math.cos(t), 0.65)]);
       }
       pts.push([-z, y]);
@@ -369,8 +476,8 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
     }
     case 'invCurve': {
       const pts: Array<[number, number]> = [[-z, y], [z, y], [z, y - 0.14]];
-      for (let i = 1; i <= 12; i++) {
-        const t = (i / 12) * (Math.PI / 2);
+      for (let i = 1; i <= 10; i++) {
+        const t = (i / 10) * (Math.PI / 2);
         pts.push([z - (2 * z - 0.85) * Math.sin(t), y - 0.14 - (Y - 0.14) * Math.pow(1 - Math.cos(t), 0.65)]);
       }
       pts.push([-z, -y]);
@@ -379,7 +486,7 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
       break;
     }
     case 'pipeElbow': {
-      const q = new THREE.TorusGeometry(x * 0.72, Math.min(x, z) * 0.28, 12, 18, Math.PI / 2);
+      const q = new THREE.TorusGeometry(x * 0.72, Math.min(x, z) * 0.28, 10, 16, Math.PI / 2);
       q.translate(-x * 0.72, -y * 0.5, 0);
       g.push(q);
       break;
@@ -395,7 +502,7 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
     case 'star':
     case 'heart':
     case 'gear': {
-      const n = k === 'star' ? 10 : k === 'gear' ? 32 : 36;
+      const n = k === 'star' ? 10 : k === 'gear' ? 28 : 30;
       const pts: Array<[number, number]> = [];
       for (let i = 0; i < n; i++) {
         const t = (i / n) * Math.PI * 2;
@@ -444,7 +551,7 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
         [0.45, -0.1, 0.3, 0.48],
         [-0.45, -0.1, -0.2, 0.52],
       ]) {
-        const q = k === 'rock' ? new THREE.DodecahedronGeometry(r, 0) : new THREE.SphereGeometry(r, 12, 8);
+        const q = k === 'rock' ? new THREE.DodecahedronGeometry(r, 0) : new THREE.SphereGeometry(r, 10, 7);
         q.translate(px, py, pz);
         g.push(q);
       }
@@ -504,7 +611,7 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
       Cyl(0.28, 0.42, 0.34, 0, -y + 0.17);
       Cyl(0.08, 0.11, Y - 0.75, 0, -0.1);
       {
-        const q = new THREE.SphereGeometry(0.42, 16, 12);
+        const q = new THREE.SphereGeometry(0.42, 14, 10);
         q.translate(0, y - 0.42, 0);
         g.push(q);
       }
@@ -546,28 +653,28 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
       for (const sgn of [-1, 1]) B(W * 0.18, Y * 0.7, D, sgn * (x - W * 0.09), -y + Y * 0.35);
       break;
     case 'sphere': {
-      const q = new THREE.SphereGeometry(1, 24, 16);
+      const q = new THREE.SphereGeometry(1, 20, 14);
       q.scale(x, y, z);
       g.push(q);
       break;
     }
     case 'halfSphere': {
-      const q = new THREE.SphereGeometry(1, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2);
+      const q = new THREE.SphereGeometry(1, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2);
       q.scale(x, Y, z);
       q.translate(0, -y, 0);
       g.push(q);
-      Cyl(x, x, 0.06, 0, -y + 0.03, 0, 24);
+      Cyl(x, x, 0.06, 0, -y + 0.03, 0, 20);
       break;
     }
     case 'capsule': {
       const r = Math.min(x, z);
-      const q = new THREE.CapsuleGeometry(r, Math.max(0.1, Y - r * 2), 8, 16);
+      const q = new THREE.CapsuleGeometry(r, Math.max(0.1, Y - r * 2), 6, 14);
       g.push(q);
       break;
     }
     case 'torusKnot': {
       const r = Math.min(x, y, z) * 0.55;
-      const q = new THREE.TorusKnotGeometry(r, r * 0.28, 40, 8);
+      const q = new THREE.TorusKnotGeometry(r, r * 0.28, 36, 8);
       g.push(q);
       break;
     }
@@ -579,7 +686,7 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
     }
     case 'ring': {
       const tubeR = Math.max(0.16, y * 0.9);
-      const q = new THREE.TorusGeometry(x - tubeR, tubeR, 12, 28);
+      const q = new THREE.TorusGeometry(x - tubeR, tubeR, 10, 24);
       q.rotateX(Math.PI / 2);
       g.push(q);
       break;
@@ -604,7 +711,7 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
         new THREE.Vector2(x * 0.42, y),
         new THREE.Vector2(x * 0.35, y * 0.5),
       ];
-      const q = new THREE.LatheGeometry(pts, 18);
+      const q = new THREE.LatheGeometry(pts, 16);
       q.computeVertexNormals();
       g.push(q);
       break;
@@ -623,11 +730,11 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
       B((W * 2) / 3, Y, D / 2, W / 6, 0, D / 4);
       break;
     case 'tube':
-      g.push(hollowTube(x, x * 0.65, Y, 0, 0, 0, 24));
+      g.push(hollowTube(x, x * 0.65, Y, 0, 0, 0, 20));
       break;
     case 'shroom':
       Cyl(x * 0.3, x * 0.42, Y * 0.6, 0, -Y * 0.2);
-      Cyl(x * 0.14, x, Y * 0.4, 0, Y * 0.3, 0, 18);
+      Cyl(x * 0.14, x, Y * 0.4, 0, Y * 0.3, 0, 16);
       break;
     case 'crown':
       Cyl(x, x, Y * 0.42, 0, -Y * 0.29);
@@ -646,13 +753,13 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
     case 'pillar':
       B(W, 0.28, D, 0, -y + 0.14);
       B(W, 0.28, D, 0, y - 0.14);
-      Cyl(x * 0.66, x * 0.72, Y - 0.56, 0, 0, 0, 16);
+      Cyl(x * 0.66, x * 0.72, Y - 0.56, 0, 0, 0, 14);
       break;
     case 'fountain':
-      g.push(hollowTube(x, x * 0.82, Y * 0.32, 0, -y + Y * 0.16, 0, 20));
-      Cyl(x * 0.84, x * 0.84, 0.14, 0, -y + 0.07, 0, 20);
-      Cyl(x * 0.18, x * 0.28, Y * 0.65, 0, -y + Y * 0.4, 0, 14);
-      Cyl(x * 0.48, x * 0.15, Y * 0.18, 0, y - Y * 0.25, 0, 16);
+      g.push(hollowTube(x, x * 0.82, Y * 0.32, 0, -y + Y * 0.16, 0, 18));
+      Cyl(x * 0.84, x * 0.84, 0.14, 0, -y + 0.07, 0, 18);
+      Cyl(x * 0.18, x * 0.28, Y * 0.65, 0, -y + Y * 0.4, 0, 12);
+      Cyl(x * 0.48, x * 0.15, Y * 0.18, 0, y - Y * 0.25, 0, 14);
       Cyl(x * 0.1, x * 0.1, Y * 0.18, 0, y - Y * 0.09, 0, 10);
       break;
     case 'barrel': {
@@ -664,7 +771,7 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
         new THREE.Vector2(x * 0.72, y),
         new THREE.Vector2(0.01, y),
       ];
-      const q = new THREE.LatheGeometry(pts, 18);
+      const q = new THREE.LatheGeometry(pts, 16);
       q.computeVertexNormals();
       g.push(q);
       break;
@@ -693,7 +800,7 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
       B(W, Y * 0.25, D, 0, -y + Y * 0.125);
       Cyl(x * 0.42, x * 0.5, Y * 0.45, 0, -y + Y * 0.47, 0, 12);
       {
-        const head = new THREE.SphereGeometry(x * 0.35, 14, 10);
+        const head = new THREE.SphereGeometry(x * 0.35, 12, 10);
         head.translate(0, y - Y * 0.22, 0);
         g.push(head);
       }
@@ -711,7 +818,8 @@ export function getShapeGeometry(shapeIndex: number, studStyle: StudStyle = 0): 
 
 export function getShapeEdges(shapeIndex: number, studStyle: StudStyle = 0): THREE.EdgesGeometry {
   const safeIdx = Math.max(0, Math.min(SHAPES.length - 1, shapeIndex));
-  const key = `${safeIdx}_${studStyle}`;
+  const hollowFlag = useHollowBricks ? 1 : 0;
+  const key = `${safeIdx}_${studStyle}_${hollowFlag}`;
   const existing = edgesCache.get(key);
   if (existing) return existing;
   const edges = new THREE.EdgesGeometry(getShapeGeometry(safeIdx, studStyle), 28);
