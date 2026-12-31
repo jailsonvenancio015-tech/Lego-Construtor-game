@@ -64,17 +64,25 @@ import {
   type FirstPersonHandRig,
   type LegoAvatarRig,
 } from './avatarAndWater';
+import {
+  FLORA_CATALOG,
+  ProceduralAssetLibrary,
+  type SwayTarget,
+} from './proceduralAssets';
 import type {
   AppScreen,
   BlockData,
   BrushState,
+  FloraPlacement,
   GameSettings,
   HudSnapshot,
   PlacementResult,
+  ProceduralPropKind,
   SerializedWorld,
   StructureOptions,
   StudStyle,
   ToolId,
+  TreeSpecies,
   WalkViewMode,
   WorldGenConfig,
   WorldIconId,
@@ -288,6 +296,11 @@ export class WorldEngine {
   private avatar: LegoAvatarRig;
   private fpHand: FirstPersonHandRig;
   private particles: EffectParticleSystem;
+  private assetLib: ProceduralAssetLibrary;
+  private floraGroup = new THREE.Group();
+  private customProps: FloraPlacement[] = [];
+  private swayTargets: SwayTarget[] = [];
+  private floraTime = 0;
 
   // Ghost preview with REAL geometry + crisp edges
   private ghostGroup = new THREE.Group();
@@ -680,6 +693,9 @@ export class WorldEngine {
 
     this.particles = createEffectParticles(150);
     this.scene.add(this.particles.points);
+
+    this.assetLib = new ProceduralAssetLibrary();
+    this.scene.add(this.floraGroup);
 
     // Apply hollow LEGO brick setting BEFORE creating geometries
     setHollowBricksEnabled(this.settings.hollowBricks);
@@ -1105,6 +1121,11 @@ export class WorldEngine {
     document.body.dataset.state = 'playing';
 
     if (this.worldMode === 'procedural') {
+      this.worldGen = {
+        ...this.worldGen,
+        floraStyle: this.worldGen.floraStyle ?? this.settings.floraStyle,
+        floraDensity: this.worldGen.floraDensity ?? this.settings.floraDensity,
+      };
       this.seaLevel = Math.max(4, Math.min(28, Math.round(this.worldGen.seaLevel)));
       this.initMap(sizeX, sizeZ);
       const gen = generateProceduralWorld(sizeX, sizeZ, this.worldGen);
@@ -1114,6 +1135,10 @@ export class WorldEngine {
         if (isFree(b, this.cells, this.mapSize, this.mapDepth)) {
           this.putBrickImmediate(b);
         }
+      }
+      this.customProps = [];
+      for (const fp of gen.floraPlacements) {
+        this.mountFloraItem(fp);
       }
       this.rebuildWaterSurface();
       // Place optional procedural landmark structure on flat dry area
@@ -1230,6 +1255,20 @@ export class WorldEngine {
         this.putBrickImmediate(clean);
       }
     }
+    this.customProps = Array.isArray(payload.customProps) ? [...payload.customProps] : [];
+    if (this.worldMode === 'procedural' && (this.worldGen.floraStyle ?? '3d') !== 'lego') {
+      const regen = generateProceduralWorld(sx, sz, {
+        ...this.worldGen,
+        floraStyle: this.worldGen.floraStyle ?? this.settings.floraStyle,
+        floraDensity: this.worldGen.floraDensity ?? this.settings.floraDensity,
+      });
+      for (const fp of regen.floraPlacements) {
+        this.mountFloraItem(fp);
+      }
+    }
+    for (const cp of this.customProps) {
+      this.mountFloraItem(cp);
+    }
     this.shadowsDirty = true;
     this.walkMode = false;
     this.flyMode = false;
@@ -1305,7 +1344,12 @@ export class WorldEngine {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
-    return saveWorldRecord(meta, Array.from(this.bricks).map(cloneBlockData), this.seaLevel);
+    return saveWorldRecord(
+      meta,
+      Array.from(this.bricks).map(cloneBlockData),
+      this.seaLevel,
+      this.customProps
+    );
   }
 
   public returnToTitle(): void {
@@ -1534,6 +1578,105 @@ export class WorldEngine {
       this.showToast(`Terreno aplainado (${toRemove.length} peças removidas)`);
     } else {
       this.showToast('Área já está limpa e plana');
+    }
+  }
+
+  public placeFloraProp(
+    kind: TreeSpecies | ProceduralPropKind,
+    category: 'tree' | 'prop'
+  ): void {
+    const cx = Math.max(1, Math.min(this.mapSize - 1, (this.walkMode ? this.playerPos.x : this.orbit.x) + this.mapSize / 2));
+    const cz = Math.max(1, Math.min(this.mapDepth - 1, (this.walkMode ? this.playerPos.z : this.orbit.z) + this.mapDepth / 2));
+    // Place on top of highest block at (cx, cz), falling back to ground y = 0
+    let topPlate = 0;
+    const ix = Math.floor(cx);
+    const iz = Math.floor(cz);
+    this.bricks.forEach((b) => {
+      const [nx, ny, nz] = gridDims(b);
+      if (ix >= b.x && ix < b.x + nx && iz >= b.z && iz < b.z + nz) {
+        topPlate = Math.max(topPlate, b.y + ny);
+      }
+    });
+    const item: FloraPlacement = {
+      id: `user_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+      kind,
+      category,
+      x: cx,
+      y: topPlate,
+      z: cz,
+      scale: 0.92 + Math.random() * 0.28,
+      rotY: Math.random() * Math.PI * 2,
+      seed: Math.floor(Math.random() * 999999),
+    };
+    this.customProps.push(item);
+    this.mountFloraItem(item);
+    this.shadowsDirty = true;
+    const meta = FLORA_CATALOG.find((c) => c.id === kind);
+    sound.play('place');
+    this.showToast(`Modelo 3D colocado: ${meta?.label ?? kind}`);
+  }
+
+  public clearCustomProps(): void {
+    this.customProps = [];
+    this.clearFloraGroup();
+    if (this.worldMode === 'procedural' && (this.worldGen.floraStyle ?? '3d') !== 'lego') {
+      const regen = generateProceduralWorld(this.mapSize, this.mapDepth, this.worldGen);
+      for (const fp of regen.floraPlacements) {
+        this.mountFloraItem(fp);
+      }
+    }
+    this.shadowsDirty = true;
+    this.showToast('Modelos 3D extras removidos');
+  }
+
+  public refreshProceduralFlora(): void {
+    if (this.worldMode !== 'procedural') return;
+    this.worldGen = {
+      ...this.worldGen,
+      floraStyle: this.settings.floraStyle,
+      floraDensity: this.settings.floraDensity,
+    };
+    this.clearFloraGroup();
+    if (this.settings.floraStyle !== 'lego') {
+      const regen = generateProceduralWorld(this.mapSize, this.mapDepth, this.worldGen);
+      for (const fp of regen.floraPlacements) {
+        this.mountFloraItem(fp);
+      }
+    }
+    for (const cp of this.customProps) {
+      this.mountFloraItem(cp);
+    }
+    this.shadowsDirty = true;
+  }
+
+  private clearFloraGroup(): void {
+    while (this.floraGroup.children.length > 0) {
+      const child = this.floraGroup.children.pop()!;
+      child.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+        }
+      });
+    }
+    this.swayTargets = [];
+  }
+
+  private mountFloraItem(item: FloraPlacement): void {
+    const built =
+      item.category === 'tree'
+        ? this.assetLib.buildTree(item.kind as TreeSpecies, item.seed)
+        : this.assetLib.buildProp(item.kind as ProceduralPropKind, item.seed);
+    built.group.position.set(
+      item.x - this.mapSize / 2,
+      item.y * PLATE_HEIGHT,
+      item.z - this.mapDepth / 2
+    );
+    built.group.rotation.y = item.rotY;
+    built.group.scale.setScalar(item.scale);
+    built.group.userData.propId = item.id;
+    this.floraGroup.add(built.group);
+    for (const s of built.swayTargets) {
+      this.swayTargets.push(s);
     }
   }
 
@@ -1852,6 +1995,8 @@ export class WorldEngine {
       radius: Math.min(span, 64) * 1.15,
     };
 
+    this.clearFloraGroup();
+    this.customProps = [];
     this.updateGridHelper();
     this.rebuildWaterSurface();
     this.shadowFitCenter.set(1e9, 1e9);
@@ -2124,6 +2269,13 @@ export class WorldEngine {
     }
 
     this.scene.environment = this.settings.envReflections ? this.envTexture : null;
+    if (
+      this.worldMode === 'procedural' &&
+      (this.worldGen.floraStyle !== this.settings.floraStyle ||
+        this.worldGen.floraDensity !== this.settings.floraDensity)
+    ) {
+      this.refreshProceduralFlora();
+    }
 
     this.updateGridHelper();
     this.rebuildWaterSurface();
@@ -2917,6 +3069,23 @@ export class WorldEngine {
     }
     this.particles.update(dt);
 
+    // Gentle wind sway for 3D botanical flora & flickering campfire flames
+    if (this.settings.floraWind && this.swayTargets.length > 0) {
+      this.floraTime += dt;
+      const t = this.floraTime;
+      for (let i = 0; i < this.swayTargets.length; i++) {
+        const s = this.swayTargets[i];
+        const wave = Math.sin(t * s.speed + s.phase);
+        if (s.isFlame) {
+          s.obj.scale.y = s.baseScaleY * (0.88 + Math.abs(wave) * 0.28);
+          s.obj.rotation.z = s.baseRotZ + Math.cos(t * s.speed * 1.3 + s.phase) * s.amp;
+        } else {
+          s.obj.rotation.z = s.baseRotZ + wave * s.amp;
+          s.obj.rotation.x = s.baseRotX + Math.sin(t * s.speed * 0.72 + s.phase + 1.1) * s.amp * 0.55;
+        }
+      }
+    }
+
     if (this.screen === 'playing' && this.settings.dayCycle) {
       this.settings.hour = (this.settings.hour + dt * 0.25) % 24;
       this.ambientSyncAccum += dt;
@@ -3264,6 +3433,8 @@ export class WorldEngine {
     this.resizeObserver?.disconnect();
 
     this.exitPointerLock();
+    this.clearFloraGroup();
+    this.assetLib.dispose();
     this.avatar.dispose();
     this.fpHand.dispose();
     this.particles.dispose();

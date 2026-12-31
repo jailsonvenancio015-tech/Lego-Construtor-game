@@ -1,4 +1,4 @@
-import type { BlockData, SerializedWorld, WorldIconId, WorldMeta } from './types';
+import type { BlockData, FloraPlacement, SerializedWorld, WorldIconId, WorldMeta } from './types';
 
 const WORLDS_INDEX_KEY = 'oficina-blocos-worlds-v1';
 const WORLD_DATA_PREFIX = 'oficina-blocos-world-data-';
@@ -107,10 +107,15 @@ function migrateLegacySaveIfNeeded(): void {
   }
 }
 
-export function saveWorldRecord(meta: WorldMeta, blocks: BlockData[], seaLevel?: number): boolean {
+export function saveWorldRecord(
+  meta: WorldMeta,
+  blocks: BlockData[],
+  seaLevel?: number,
+  customProps?: FloraPlacement[]
+): boolean {
   try {
     const payload: SerializedWorld = {
-      version: 4,
+      version: 5,
       mapSize: meta.mapSizeX,
       mapSizeX: meta.mapSizeX,
       mapSizeZ: meta.mapSizeZ,
@@ -122,6 +127,7 @@ export function saveWorldRecord(meta: WorldMeta, blocks: BlockData[], seaLevel?:
       worldGen: meta.worldGen,
       seaLevel,
       blocks,
+      customProps: customProps && customProps.length > 0 ? customProps : undefined,
     };
     localStorage.setItem(WORLD_DATA_PREFIX + meta.id, JSON.stringify(payload));
     const list = readIndex();

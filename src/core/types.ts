@@ -281,6 +281,49 @@ export type TreeSpecies =
   | 'petrified'
   | 'autumn';
 
+export type FloraStyle = '3d' | 'hybrid' | 'lego';
+
+export type ProceduralPropKind =
+  | 'shrub'
+  | 'berry_bush'
+  | 'fern'
+  | 'grass_tuft'
+  | 'tall_grass'
+  | 'reeds'
+  | 'lily_pad'
+  | 'flower_patch'
+  | 'sunflower'
+  | 'cactus_saguaro'
+  | 'agave'
+  | 'toadstool_cluster'
+  | 'crystal_cluster'
+  | 'boulder_mossy'
+  | 'rock_spire'
+  | 'stump'
+  | 'fallen_log'
+  | 'stepping_stones'
+  | 'campfire'
+  | 'lantern_post'
+  | 'barrel'
+  | 'crate'
+  | 'bench'
+  | 'signpost'
+  | 'fence_section'
+  | 'wishing_well';
+
+export interface FloraPlacement {
+  id: string;
+  kind: TreeSpecies | ProceduralPropKind;
+  category: 'tree' | 'prop';
+  x: number; // grid stud X
+  y: number; // grid plate Y (base sits flush on y * PLATE_HEIGHT)
+  z: number; // grid stud Z
+  scale: number;
+  rotY: number;
+  seed: number;
+  tint?: string;
+}
+
 export interface WorldGenConfig {
   seed: number;
   worldType: ProceduralWorldType;
@@ -296,6 +339,8 @@ export interface WorldGenConfig {
   islandDensity: number; // 0 .. 1
   islandSize: number; // 0.5 .. 1.8
   islandClump: number; // 0 .. 1
+  floraStyle?: FloraStyle;
+  floraDensity?: number; // 0.3 .. 1.8
 }
 
 export type StructureKind = 'castle' | 'fort' | 'house' | 'tower' | 'temple' | 'village';
@@ -351,8 +396,11 @@ export interface GameSettings {
   waterDrown: boolean;
   waterClarity: number;
   waterAirSec: number;
-  // Brick geometry realism
+  // Brick geometry & 3D botanical flora realism
   hollowBricks: boolean;
+  floraStyle: FloraStyle;
+  floraDensity: number;
+  floraWind: boolean;
   // Audio & Ambient Nature
   soundEnabled: boolean;
   soundVolume: number;
@@ -568,4 +616,5 @@ export interface SerializedWorld {
   seaLevel?: number;
   coverImage?: string;
   blocks: BlockData[];
+  customProps?: FloraPlacement[];
 }

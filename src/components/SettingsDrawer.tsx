@@ -1292,6 +1292,30 @@ export function SettingsDrawer({
               onChange={(hollowBricks) => onUpdate({ hollowBricks })}
             />
 
+            <SectionTitle>Plantas, árvores e modelos 3D</SectionTitle>
+            <SegmentedRow
+              label="Estilo da vegetação"
+              options={['3D Botânico', 'Híbrido', 'LEGO']}
+              activeIndex={settings.floraStyle === '3d' ? 0 : settings.floraStyle === 'hybrid' ? 1 : 2}
+              onSelect={(idx) =>
+                onUpdate({ floraStyle: idx === 0 ? '3d' : idx === 1 ? 'hybrid' : 'lego' })
+              }
+            />
+            <SliderRow
+              label="Densidade de árvores e plantas"
+              value={settings.floraDensity}
+              min={0.4}
+              max={1.8}
+              step={0.1}
+              format={(v) => `${v.toFixed(1)}×`}
+              onChange={(floraDensity) => onUpdate({ floraDensity })}
+            />
+            <ToggleRow
+              label="Vento suave nas plantas e árvores"
+              checked={settings.floraWind}
+              onChange={(floraWind) => onUpdate({ floraWind })}
+            />
+
             <SectionTitle>Névoa atmosférica</SectionTitle>
             <ToggleRow
               label="Névoa atmosférica"

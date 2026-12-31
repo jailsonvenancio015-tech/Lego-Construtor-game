@@ -742,6 +742,48 @@ export function StartOverlay({
                       </label>
                     </div>
 
+                    {/* 3D Botanical Flora Style & Density */}
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between text-[9px] text-slate-300">
+                        <span>Vegetação & Modelos</span>
+                        <span className="tabular-nums">{(worldGen.floraDensity ?? 1).toFixed(1)}×</span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(
+                          [
+                            ['3d', '3D Botânico'],
+                            ['hybrid', 'Híbrido'],
+                            ['lego', 'LEGO'],
+                          ] as const
+                        ).map(([id, label]) => {
+                          const active = (worldGen.floraStyle ?? '3d') === id;
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() => setWorldGen((g) => ({ ...g, floraStyle: id }))}
+                              className={`h-6 rounded-md text-[10px] font-semibold border cursor-pointer ${
+                                active
+                                  ? 'bg-[#22c55e] border-[#22c55e] text-[#081510]'
+                                  : 'bg-white/6 border-white/12 text-slate-300 hover:bg-white/12'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <input
+                        type="range"
+                        min={0.4}
+                        max={1.8}
+                        step={0.1}
+                        value={worldGen.floraDensity ?? 1.0}
+                        onChange={(e) => setWorldGen((g) => ({ ...g, floraDensity: Number(e.target.value) }))}
+                        className="studio-slider"
+                      />
+                    </div>
+
                     {/* Feature Toggles */}
                     <div className="grid grid-cols-3 gap-1">
                       {(

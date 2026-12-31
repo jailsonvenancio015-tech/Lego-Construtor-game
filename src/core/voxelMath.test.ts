@@ -278,3 +278,23 @@ test('buildProceduralStructure generates all 6 kinds with moat, ruin, mirror, an
   }
 });
 
+test('generateProceduralWorld emits deterministic 3D floraPlacements for 3d, hybrid, and lego modes', () => {
+  const w3dA = generateProceduralWorld(32, 32, { ...DEFAULT_WORLD_GEN, seed: 555, floraStyle: '3d', floraDensity: 1.2 });
+  const w3dB = generateProceduralWorld(32, 32, { ...DEFAULT_WORLD_GEN, seed: 555, floraStyle: '3d', floraDensity: 1.2 });
+  assert.ok(w3dA.floraPlacements.length >= 10, `Expected rich 3D flora placements, got ${w3dA.floraPlacements.length}`);
+  assert.deepEqual(w3dA.floraPlacements, w3dB.floraPlacements, '3D flora placements must be deterministic per seed');
+
+  for (const p of w3dA.floraPlacements) {
+    assert.ok(p.x >= 0 && p.x <= 32, `Flora X valid: ${p.x}`);
+    assert.ok(p.z >= 0 && p.z <= 32, `Flora Z valid: ${p.z}`);
+    assert.ok(p.scale > 0.4 && p.scale < 2.2, `Flora scale valid: ${p.scale}`);
+  }
+
+  const wHybrid = generateProceduralWorld(32, 32, { ...DEFAULT_WORLD_GEN, seed: 555, floraStyle: 'hybrid' });
+  assert.ok(wHybrid.floraPlacements.length > 0, 'Hybrid mode keeps 3D plants and props');
+
+  const wLego = generateProceduralWorld(32, 32, { ...DEFAULT_WORLD_GEN, seed: 555, floraStyle: 'lego' });
+  assert.equal(wLego.floraPlacements.length, 0, 'LEGO-only mode emits zero 3D flora placements');
+});
+
+

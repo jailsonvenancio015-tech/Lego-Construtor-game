@@ -529,11 +529,13 @@ export default function App() {
         />
       )}
 
-      {/* Procedural Structure Builder Modal (F7) */}
+      {/* Procedural Structure Builder & 3D Botanical Models Modal (F7) */}
       {structuresOpen && hud.screen === 'playing' && (
         <StructureModal
           onBuild={(opts) => engineRef.current?.buildStructure(opts)}
           onFlatten={(radius) => engineRef.current?.flattenTerrain(radius)}
+          onPlaceFlora={(kind, category) => engineRef.current?.placeFloraProp(kind, category)}
+          onClearFlora={() => engineRef.current?.clearCustomProps()}
           onClose={() => setStructuresOpen(false)}
         />
       )}

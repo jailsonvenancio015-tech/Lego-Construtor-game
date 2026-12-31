@@ -3,6 +3,8 @@ import { createNoise } from './noise';
 import type {
   BiomeId,
   BlockData,
+  FloraPlacement,
+  ProceduralPropKind,
   ProceduralWorldType,
   TreeSpecies,
   WorldGenConfig,
@@ -24,6 +26,8 @@ export const DEFAULT_WORLD_GEN: WorldGenConfig = {
   islandDensity: 0.45,
   islandSize: 1.0,
   islandClump: 0.35,
+  floraStyle: '3d',
+  floraDensity: 1.0,
 };
 
 export const WORLD_TYPES: ReadonlyArray<{
@@ -137,6 +141,7 @@ export interface ProceduralWorldResult {
   biomeLabel: string;
   treeCount: number;
   waterCount: number;
+  floraPlacements: FloraPlacement[];
 }
 
 function makeBlock(
@@ -390,7 +395,13 @@ export function generateProceduralWorld(
   const heightMap = new Int16Array(sizeX * sizeZ);
   const biomeMap: string[] = new Array(sizeX * sizeZ);
   const blocks: BlockData[] = [];
+  const floraPlacements: FloraPlacement[] = [];
   const occupied = new Set<string>();
+  const floraStyle = cfg.floraStyle ?? '3d';
+  const floraDensity = Math.max(0.25, Math.min(2.0, cfg.floraDensity ?? 1.0));
+  const want3dTrees = floraStyle === '3d';
+  const want3dProps = floraStyle !== 'lego';
+  let propSeq = 0;
 
   const tryPut = (b: BlockData): boolean => {
     const [nx, ny, nz] = gridDims(b);
@@ -621,56 +632,186 @@ export function generateProceduralWorld(
 
       if (cfg.trees) {
         const sp = bDef.trees[Math.floor(noise.rand() * bDef.trees.length)] ?? 'oak';
-        const pieces = buildLegoTree(sp, cx, baseY + 3, cz, noise.rand);
-        let placedAny = false;
-        for (const p of pieces) {
-          if (tryPut(p)) placedAny = true;
+        if (want3dTrees) {
+          floraPlacements.push({
+            id: `p_${propSeq++}`,
+            kind: sp,
+            category: 'tree',
+            x: cx + 1,
+            y: baseY + 3,
+            z: cz + 1,
+            scale: 0.85 + noise.rand() * 0.45,
+            rotY: noise.rand() * Math.PI * 2,
+            seed: Math.floor(noise.rand() * 999999),
+          });
+          treeCount++;
+        } else {
+          const pieces = buildLegoTree(sp, cx, baseY + 3, cz, noise.rand);
+          let placedAny = false;
+          for (const p of pieces) {
+            if (tryPut(p)) placedAny = true;
+          }
+          if (placedAny) treeCount++;
         }
-        if (placedAny) treeCount++;
+        if (want3dProps && cfg.decor) {
+          floraPlacements.push({
+            id: `p_${propSeq++}`,
+            kind: bId === 'cherry_grove' ? 'flower_patch' : 'shrub',
+            category: 'prop',
+            x: Math.min(sizeX - 1, cx + 2.6),
+            y: baseY + 3,
+            z: Math.min(sizeZ - 1, cz + 0.8),
+            scale: 0.85 + noise.rand() * 0.35,
+            rotY: noise.rand() * Math.PI * 2,
+            seed: Math.floor(noise.rand() * 999999),
+          });
+        }
       }
     }
   }
 
-  // Surface Trees, Flowers, Boulders & Cacti
+  // Surface Trees, 3D Botanical Plants, Bushes, Shoreline Ecology, Boulders & Cacti
   if (cfg.worldType !== 'skyland') {
     for (let iz = 1; iz < gz - 1; iz++) {
       for (let ix = 1; ix < gx - 1; ix++) {
         const wx = ix * step;
         const wz = iz * step;
         const h = rawHeights[iz * gx + ix];
-        if (h <= seaLevel - 1) continue;
-
         const bId = biomeMap[wz * sizeX + wx] as Exclude<BiomeId, 'auto'>;
         const bDef = BIOME_MAP[bId] ?? BIOME_MAP.plains;
         const r = noise.hash2(ix * 13 + 5, iz * 17 + 9);
+        const r2 = noise.hash2(ix * 41 + 3, iz * 43 + 7);
+        const r3 = noise.hash2(ix * 71 + 11, iz * 73 + 13);
 
-        if (cfg.trees && bDef.trees.length > 0 && r < bDef.treeChance) {
-          const sp = bDef.trees[Math.floor(noise.hash2(ix * 29, iz * 31) * bDef.trees.length)];
-          const pieces = buildLegoTree(sp, wx, h, wz, noise.rand);
-          let ok = false;
-          for (const p of pieces) {
-            if (tryPut(p)) ok = true;
+        // Submerged aquatic lily pads & shoreline reeds
+        if (h <= seaLevel - 1) {
+          if (want3dProps && cfg.decor && h >= seaLevel - 4 && r3 < 0.08 * floraDensity) {
+            floraPlacements.push({
+              id: `p_${propSeq++}`,
+              kind: 'lily_pad',
+              category: 'prop',
+              x: wx + 1,
+              y: seaLevel - 0.35,
+              z: wz + 1,
+              scale: 0.8 + r2 * 0.55,
+              rotY: r * Math.PI * 2,
+              seed: Math.floor(r3 * 999999),
+            });
           }
-          if (ok) treeCount++;
+          continue;
+        }
+
+        // Shoreline reeds right at water edge
+        if (want3dProps && cfg.decor && h <= seaLevel + 1 && r3 < 0.14 * floraDensity) {
+          floraPlacements.push({
+            id: `p_${propSeq++}`,
+            kind: 'reeds',
+            category: 'prop',
+            x: wx + 0.5 + r * 1.0,
+            y: h,
+            z: wz + 0.5 + r2 * 1.0,
+            scale: 0.85 + r * 0.45,
+            rotY: r2 * Math.PI * 2,
+            seed: Math.floor(r * 999999),
+          });
+          continue;
+        }
+
+        const adjTreeChance = bDef.treeChance * (want3dTrees ? Math.min(1.5, 0.85 * floraDensity) : 1.0);
+        if (cfg.trees && bDef.trees.length > 0 && r < adjTreeChance) {
+          const sp = bDef.trees[Math.floor(noise.hash2(ix * 29, iz * 31) * bDef.trees.length)];
+          if (want3dTrees) {
+            floraPlacements.push({
+              id: `p_${propSeq++}`,
+              kind: sp,
+              category: 'tree',
+              x: wx + 1,
+              y: h,
+              z: wz + 1,
+              scale: 0.78 + r2 * 0.55,
+              rotY: r3 * Math.PI * 2,
+              seed: Math.floor(noise.hash2(ix * 19, iz * 23) * 999999),
+            });
+            treeCount++;
+          } else {
+            const pieces = buildLegoTree(sp, wx, h, wz, noise.rand);
+            let ok = false;
+            for (const p of pieces) {
+              if (tryPut(p)) ok = true;
+            }
+            if (ok) treeCount++;
+          }
           continue;
         }
 
         if (cfg.decor) {
-          const r2 = noise.hash2(ix * 41 + 3, iz * 43 + 7);
-          if (bId === 'desert' && r2 < 0.045) {
-            tryPut(makeBlock(S.cactus(), '#2b9348', tex('Folhas'), wx, h, wz));
-          } else if (bId === 'mountains' && r2 < 0.05) {
-            tryPut(makeBlock(S.rock(), '#8e96a0', tStone, wx, h, wz));
-          } else if (bId === 'crystal' && r2 < 0.08) {
-            tryPut(makeBlock(S.gem(), r2 > 0.04 ? '#38bdf8' : '#c084fc', tCrystal, wx, h, wz));
-          } else if (bId === 'mushroom_island' && r2 < 0.08) {
-            tryPut(makeBlock(S.shroom(), '#d62828', tex('Bolinhas'), wx, h, wz));
-          } else if (r2 < bDef.flowerChance) {
-            const flowerColors = ['#ef476f', '#ffc629', '#f97316', '#38bdf8', '#a855f7', '#ffffff'];
-            const fc = flowerColors[Math.floor(noise.hash2(ix * 53, iz * 59) * flowerColors.length)];
-            tryPut(makeBlock(S.flower(), fc, tex('Fosco'), wx, h, wz));
-          } else if (bDef.treeChance > 0.04 && r2 > 0.945) {
-            tryPut(makeBlock(S.bush(), bDef.topColor, tex('Folhas'), wx, h, wz));
+          if (want3dProps) {
+            let propKind: ProceduralPropKind | null = null;
+            if (bId === 'desert') {
+              if (r2 < 0.08 * floraDensity) propKind = r3 > 0.45 ? 'cactus_saguaro' : 'agave';
+              else if (r2 > 0.94) propKind = 'rock_spire';
+            } else if (bId === 'badlands') {
+              if (r2 < 0.07 * floraDensity) propKind = r3 > 0.5 ? 'agave' : 'rock_spire';
+              else if (r2 > 0.93) propKind = 'boulder_mossy';
+            } else if (bId === 'mountains' || bId === 'snowy_plains') {
+              if (r2 < 0.08 * floraDensity) propKind = r3 > 0.45 ? 'boulder_mossy' : 'rock_spire';
+              else if (bId === 'mountains' && r2 > 0.88) propKind = 'shrub';
+            } else if (bId === 'crystal') {
+              if (r2 < 0.14 * floraDensity) propKind = 'crystal_cluster';
+              else if (r2 > 0.9) propKind = 'rock_spire';
+            } else if (bId === 'volcanic') {
+              if (r2 < 0.1 * floraDensity) propKind = r3 > 0.5 ? 'rock_spire' : 'crystal_cluster';
+              else if (r2 > 0.93) propKind = 'stump';
+            } else if (bId === 'mushroom_island') {
+              if (r2 < 0.18 * floraDensity) propKind = 'toadstool_cluster';
+              else if (r2 > 0.88) propKind = 'fern';
+            } else if (bId === 'swamp') {
+              if (r2 < 0.16 * floraDensity) propKind = r3 > 0.5 ? 'fern' : 'toadstool_cluster';
+              else if (r2 > 0.88) propKind = 'fallen_log';
+            } else if (bId === 'beach') {
+              if (r2 < 0.08 * floraDensity) propKind = r3 > 0.5 ? 'stepping_stones' : 'grass_tuft';
+            } else {
+              // Lush temperate biomes: plains, forest, flower_forest, cherry_grove, autumn, bamboo, jungle, taiga, savanna
+              if (r2 < 0.1 * floraDensity) {
+                propKind = r3 < 0.42 ? 'grass_tuft' : r3 < 0.7 ? 'tall_grass' : 'fern';
+              } else if (r2 < (0.1 + bDef.flowerChance * 0.75) * floraDensity) {
+                propKind = (bId === 'plains' || bId === 'flower_forest') && r3 > 0.65 ? 'sunflower' : 'flower_patch';
+              } else if (r2 > 0.88 - 0.04 * floraDensity && r2 <= 0.95) {
+                propKind = r3 > 0.55 ? 'berry_bush' : 'shrub';
+              } else if (r2 > 0.95) {
+                propKind = r3 < 0.4 ? 'boulder_mossy' : r3 < 0.7 ? 'stump' : r3 < 0.9 ? 'fallen_log' : 'stepping_stones';
+              }
+            }
+
+            if (propKind) {
+              floraPlacements.push({
+                id: `p_${propSeq++}`,
+                kind: propKind,
+                category: 'prop',
+                x: wx + 0.4 + r * 1.2,
+                y: h,
+                z: wz + 0.4 + r3 * 1.2,
+                scale: 0.78 + r2 * 0.45,
+                rotY: r3 * Math.PI * 2,
+                seed: Math.floor(r2 * 999999),
+              });
+            }
+          } else {
+            if (bId === 'desert' && r2 < 0.045) {
+              tryPut(makeBlock(S.cactus(), '#2b9348', tex('Folhas'), wx, h, wz));
+            } else if (bId === 'mountains' && r2 < 0.05) {
+              tryPut(makeBlock(S.rock(), '#8e96a0', tStone, wx, h, wz));
+            } else if (bId === 'crystal' && r2 < 0.08) {
+              tryPut(makeBlock(S.gem(), r2 > 0.04 ? '#38bdf8' : '#c084fc', tCrystal, wx, h, wz));
+            } else if (bId === 'mushroom_island' && r2 < 0.08) {
+              tryPut(makeBlock(S.shroom(), '#d62828', tex('Bolinhas'), wx, h, wz));
+            } else if (r2 < bDef.flowerChance) {
+              const flowerColors = ['#ef476f', '#ffc629', '#f97316', '#38bdf8', '#a855f7', '#ffffff'];
+              const fc = flowerColors[Math.floor(noise.hash2(ix * 53, iz * 59) * flowerColors.length)];
+              tryPut(makeBlock(S.flower(), fc, tex('Fosco'), wx, h, wz));
+            } else if (bDef.treeChance > 0.04 && r2 > 0.945) {
+              tryPut(makeBlock(S.bush(), bDef.topColor, tex('Folhas'), wx, h, wz));
+            }
           }
         }
       }
@@ -698,6 +839,62 @@ export function generateProceduralWorld(
   const centerBiome = (biomeMap[centerIdx] as Exclude<BiomeId, 'auto'>) ?? 'plains';
   const biomeLabel = BIOME_MAP[centerBiome]?.label ?? 'Planície';
 
+  // Add cozy storytelling camp/village 3D props near spawn when structures enabled
+  if (want3dProps && cfg.structures && cfg.worldType !== 'skyland') {
+    const campProps: Array<[ProceduralPropKind, number, number, number, number]> = [
+      ['campfire', 2, 0, 1.0, 0],
+      ['bench', 2, 2.2, 0.95, Math.PI],
+      ['lantern_post', -1.8, -1.5, 1.05, 0.4],
+      ['barrel', -2.6, 1.4, 0.95, 0.2],
+      ['crate', -1.4, 2.1, 0.9, 0.6],
+      ['signpost', 4.2, -1.2, 1.0, -0.5],
+      ['wishing_well', 5.2, 3.0, 1.0, 0.3],
+    ];
+    const sampleCellH = (x: number, z: number): number => {
+      const cx = Math.max(0, Math.min(sizeX - 2, Math.floor(x / 2) * 2));
+      const cz = Math.max(0, Math.min(sizeZ - 2, Math.floor(z / 2) * 2));
+      return heightMap[cz * sizeX + cx] ?? 0;
+    };
+    const isDryFlatFootprint = (x: number, z: number, pad: number): number | null => {
+      const py = sampleCellH(x, z);
+      if (py < seaLevel) return null;
+      const offsets: Array<[number, number]> = [
+        [-pad, 0],
+        [pad, 0],
+        [0, -pad],
+        [0, pad],
+        [-pad, -pad],
+        [pad, -pad],
+        [-pad, pad],
+        [pad, pad],
+      ];
+      for (const [ox, oz] of offsets) {
+        const nh = sampleCellH(x + ox, z + oz);
+        if (nh < seaLevel || nh !== py) return null;
+      }
+      return py;
+    };
+    for (const [kind, dx, dz, scale, rotY] of campProps) {
+      const px = Math.max(2, Math.min(sizeX - 2, spawnX + dx));
+      const pz = Math.max(2, Math.min(sizeZ - 2, spawnZ + dz));
+      const pad = kind === 'bench' || kind === 'wishing_well' ? 1.1 : 0.6;
+      const py = isDryFlatFootprint(px, pz, pad);
+      if (py !== null) {
+        floraPlacements.push({
+          id: `camp_${propSeq++}`,
+          kind,
+          category: 'prop',
+          x: px,
+          y: py,
+          z: pz,
+          scale,
+          rotY,
+          seed: cfg.seed + propSeq * 37,
+        });
+      }
+    }
+  }
+
   return {
     blocks,
     heightMap,
@@ -707,5 +904,6 @@ export function generateProceduralWorld(
     biomeLabel,
     treeCount,
     waterCount,
+    floraPlacements,
   };
 }
