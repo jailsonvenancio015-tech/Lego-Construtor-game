@@ -17,9 +17,11 @@ import {
   TEXTURES,
   TOOL_MAP,
 } from './core/catalog';
+import { disposeFloraThumbRenderer } from './core/floraThumbnails';
 import { disposeThumbRenderer } from './core/thumbnails';
 import { deleteWorld, listWorlds, updateWorldMeta } from './core/worlds';
 import type { GameSettings, HudSnapshot, WorldMeta } from './core/types';
+import { FLORA_CATALOG } from './engine/proceduralAssets';
 import { WorldEngine } from './engine/WorldEngine';
 
 const FAV_KEY = 'oficina-blocos-fav-v2';
@@ -43,6 +45,7 @@ const INITIAL_HUD: HudSnapshot = {
   activeWorldName: 'Oficina Demo',
   brickCount: 0,
   tool: 'build',
+  activeFlora: null,
   brush: { s: DEFAULT_HOTBAR()[0], c: '#d62828', t: 0, yaw: 0, tilt: 0, e: 0 },
   hotbar: DEFAULT_HOTBAR(),
   slot: 0,
@@ -118,6 +121,7 @@ export default function App() {
       engine.dispose();
       engineRef.current = null;
       disposeThumbRenderer();
+      disposeFloraThumbRenderer();
     };
   }, []);
 
@@ -129,12 +133,17 @@ export default function App() {
         return;
       }
       if (e.key === 'Escape') {
+        const hadModal =
+          inventoryOpen || settingsOpen || Boolean(radialMode) || confirmClear || listOpen || structuresOpen;
         setInventoryOpen(false);
         setSettingsOpen(false);
         setRadialMode(null);
         setConfirmClear(false);
         setListOpen(false);
         setStructuresOpen(false);
+        if (!hadModal) {
+          engineRef.current?.cancelFloraBrush();
+        }
         return;
       }
       const engine = engineRef.current;
@@ -172,7 +181,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [hud.screen]);
+  }, [hud.screen, inventoryOpen, settingsOpen, radialMode, confirmClear, listOpen, structuresOpen]);
 
   const updateSettings = (patch: Partial<GameSettings>) => {
     engineRef.current?.updateSettings(patch);
@@ -215,6 +224,9 @@ export default function App() {
   const activeTex = TEXTURES[hud.brush.t] ?? TEXTURES[0];
   const activeStud = STUD_STYLES[hud.brush.e]?.label ?? 'Pinos cheios';
   const activeTool = TOOL_MAP[hud.tool];
+  const activeFloraMeta = hud.activeFlora
+    ? FLORA_CATALOG.find((c) => c.id === hud.activeFlora!.kind && c.category === hud.activeFlora!.category) ?? null
+    : null;
 
   const refreshWorlds = () => setWorlds(listWorlds());
 
@@ -308,12 +320,22 @@ export default function App() {
           {!uiHidden && settings.showHelp && (
             <div className="fixed top-14 left-2 sm:top-2.5 sm:left-2.5 z-20 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 sm:py-2 shadow-lg max-w-[calc(100vw-16px)] sm:max-w-[272px] pointer-events-none text-[11px] leading-snug text-[var(--ink)]">
               <div className="flex items-center gap-1.5 font-semibold">
-                <span className="w-2.5 h-2.5 rounded-full border border-black/25 shrink-0" style={{ backgroundColor: hud.brush.c }} />
-                <span className="truncate">{activeTool?.label ?? 'Construir'} · {activeShape.n}</span>
+                <span
+                  className="w-2.5 h-2.5 rounded-full border border-black/25 shrink-0"
+                  style={{ backgroundColor: activeFloraMeta ? activeFloraMeta.color : hud.brush.c }}
+                />
+                <span className="truncate">
+                  {activeFloraMeta
+                    ? `Modelo 3D · ${activeFloraMeta.label}`
+                    : `${activeTool?.label ?? 'Construir'} · ${activeShape.n}`}
+                </span>
               </div>
               <div className="text-[var(--ink-muted)] truncate mt-0.5">
-                {activeTex.name} · {activeStud} · {hud.brush.yaw * 90}°/{hud.brush.tilt * 90}°
-                {hud.mirror ? ' · Espelho' : ''}
+                {activeFloraMeta
+                  ? `Natureza 3D · ${(hud.activeFlora?.yaw ?? 0) * 90}°`
+                  : `${activeTex.name} · ${activeStud} · ${hud.brush.yaw * 90}°/${hud.brush.tilt * 90}°${
+                      hud.mirror ? ' · Espelho' : ''
+                    }`}
               </div>
               <div className="text-[var(--ink-muted)] tabular-nums mt-0.5 flex items-center gap-1.5 truncate">
                 <span className="truncate max-w-[100px]">{hud.activeWorldName}</span>
@@ -337,6 +359,8 @@ export default function App() {
               <div className="text-[10px] text-[var(--ink-muted)] opacity-80 mt-0.5 truncate">
                 {hud.toast
                   ? hud.toast
+                  : activeFloraMeta
+                  ? 'Clique coloca · F gira · Esc / Botão dir. cancela'
                   : hud.walkMode
                   ? 'WASD · Espaço pula/nada · R câmera · F7 estruturas · Tab sai'
                   : 'F gira · G inclina · Z encaixe · C zoom · F7 estruturas'}
@@ -505,10 +529,13 @@ export default function App() {
       {inventoryOpen && hud.screen === 'playing' && (
         <InventoryModal
           brush={hud.brush}
+          activeFlora={hud.activeFlora}
           favorites={favorites}
           recents={recents}
           onToggleFavorite={toggleFavorite}
           onSelectShape={selectShape}
+          onSelectFlora={(kind, category) => engineRef.current?.selectFloraBrush(kind, category)}
+          onClearFlora={() => engineRef.current?.clearCustomProps()}
           onSelectTexture={(i) => engineRef.current?.setTexture(i)}
           onSelectColor={(c) => engineRef.current?.setColor(c)}
           onSelectStudStyle={(e) => engineRef.current?.setStudStyle(e)}

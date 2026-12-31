@@ -187,7 +187,8 @@ export type ToolId =
   | 'confetti'
   | 'dupUp'
   | 'copyArea'
-  | 'paste';
+  | 'paste'
+  | 'placeFlora';
 
 export type ToolGroup = 'Peça' | 'Área' | 'Formas';
 
@@ -545,6 +546,7 @@ export interface HudSnapshot {
   activeWorldName: string;
   brickCount: number;
   tool: ToolId;
+  activeFlora: { kind: TreeSpecies | ProceduralPropKind; category: 'tree' | 'prop'; yaw: number } | null;
   brush: BrushState;
   hotbar: number[];
   slot: number;

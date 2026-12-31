@@ -298,6 +298,13 @@ export class WorldEngine {
   private particles: EffectParticleSystem;
   private assetLib: ProceduralAssetLibrary;
   private floraGroup = new THREE.Group();
+  private floraGhostGroup = new THREE.Group();
+  private activeFlora: {
+    kind: TreeSpecies | ProceduralPropKind;
+    category: 'tree' | 'prop';
+    yaw: number;
+    seed: number;
+  } | null = null;
   private customProps: FloraPlacement[] = [];
   private swayTargets: SwayTarget[] = [];
   private floraTime = 0;
@@ -696,6 +703,8 @@ export class WorldEngine {
 
     this.assetLib = new ProceduralAssetLibrary();
     this.scene.add(this.floraGroup);
+    this.floraGhostGroup.visible = false;
+    this.scene.add(this.floraGhostGroup);
 
     // Apply hollow LEGO brick setting BEFORE creating geometries
     setHollowBricksEnabled(this.settings.hollowBricks);
@@ -1393,6 +1402,9 @@ export class WorldEngine {
 
   public setTool(id: ToolId): void {
     this.tool = id;
+    if (id !== 'placeFlora') {
+      this.clearFloraBrushInternal();
+    }
     this.pendingFirst = null;
     this.markerMesh.visible = false;
     this.rebuildGhost();
@@ -1405,7 +1417,8 @@ export class WorldEngine {
   public selectHotbarSlot(index: number): void {
     this.slot = ((index % 9) + 9) % 9;
     this.brush.s = this.hotbar[this.slot];
-    if (['erase', 'paint', 'eyedrop', 'move'].includes(this.tool)) {
+    this.clearFloraBrushInternal();
+    if (['erase', 'paint', 'eyedrop', 'move', 'placeFlora'].includes(this.tool)) {
       this.tool = 'build';
     }
     this.pendingFirst = null;
@@ -1418,7 +1431,8 @@ export class WorldEngine {
     const safe = Math.max(0, Math.min(SHAPES.length - 1, shapeIndex));
     this.brush.s = safe;
     this.hotbar[this.slot] = safe;
-    if (['erase', 'paint', 'eyedrop', 'move'].includes(this.tool)) {
+    this.clearFloraBrushInternal();
+    if (['erase', 'paint', 'eyedrop', 'move', 'placeFlora'].includes(this.tool)) {
       this.tool = 'build';
     }
     this.pendingFirst = null;
@@ -1455,6 +1469,10 @@ export class WorldEngine {
 
   public rotateBrush(delta: number): void {
     this.brush.yaw = ((this.brush.yaw + delta) % 4 + 4) % 4;
+    if (this.activeFlora) {
+      this.activeFlora.yaw = ((this.activeFlora.yaw + delta) % 4 + 4) % 4;
+      this.floraGhostGroup.rotation.y = this.activeFlora.yaw * (Math.PI / 2);
+    }
     this.rebuildGhost();
     sound.play('rotate');
     this.emitHud(true);
@@ -1614,6 +1632,96 @@ export class WorldEngine {
     const meta = FLORA_CATALOG.find((c) => c.id === kind);
     sound.play('place');
     this.showToast(`Modelo 3D colocado: ${meta?.label ?? kind}`);
+  }
+
+  public selectFloraBrush(
+    kind: TreeSpecies | ProceduralPropKind,
+    category: 'tree' | 'prop'
+  ): void {
+    this.activeFlora = {
+      kind,
+      category,
+      yaw: this.brush.yaw,
+      seed: Math.floor(Math.random() * 999999),
+    };
+    this.tool = 'placeFlora';
+    this.pendingFirst = null;
+    this.markerMesh.visible = false;
+    this.rebuildFloraGhost();
+    const meta = FLORA_CATALOG.find((c) => c.id === kind);
+    sound.play('click');
+    this.showToast(`${meta?.label ?? kind}: clique para colocar · F gira · Esc cancela`);
+    this.emitHud(true);
+  }
+
+  public cancelFloraBrush(): void {
+    if (!this.activeFlora && this.tool !== 'placeFlora') return;
+    this.clearFloraBrushInternal();
+    if (this.tool === 'placeFlora') this.tool = 'build';
+    this.rebuildGhost();
+    sound.play('click');
+    this.emitHud(true);
+  }
+
+  private clearFloraBrushInternal(): void {
+    this.activeFlora = null;
+    this.clearFloraGhost();
+  }
+
+  private clearFloraGhost(): void {
+    this.floraGhostGroup.visible = false;
+    while (this.floraGhostGroup.children.length > 0) {
+      const child = this.floraGhostGroup.children.pop()!;
+      child.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          const mat = obj.material;
+          if (Array.isArray(mat)) {
+            mat.forEach((m) => m.dispose());
+          } else {
+            mat.dispose();
+          }
+        }
+      });
+    }
+  }
+
+  private rebuildFloraGhost(): void {
+    this.clearFloraGhost();
+    if (!this.activeFlora) return;
+    const built =
+      this.activeFlora.category === 'tree'
+        ? this.assetLib.buildTree(this.activeFlora.kind as TreeSpecies, this.activeFlora.seed)
+        : this.assetLib.buildProp(this.activeFlora.kind as ProceduralPropKind, this.activeFlora.seed);
+    const alpha = Math.max(0.32, Math.min(0.88, this.settings.ghostOpacity + 0.12));
+    built.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+        const src = obj.material as THREE.MeshStandardMaterial;
+        const cloned = src.clone();
+        cloned.transparent = true;
+        cloned.opacity = alpha;
+        cloned.depthWrite = false;
+        obj.material = cloned;
+      }
+    });
+    this.floraGhostGroup.add(built.group);
+    this.floraGhostGroup.rotation.y = this.activeFlora.yaw * (Math.PI / 2);
+  }
+
+  private getFloraAnchor(hit: PlacementResult): { x: number; y: number; z: number } {
+    const x = Math.max(0.5, Math.min(this.mapSize - 0.5, hit.hitCell[0] + 0.5));
+    const z = Math.max(0.5, Math.min(this.mapDepth - 0.5, hit.hitCell[2] + 0.5));
+    let y = 0;
+    if (hit.hitBlock) {
+      const [, ny] = gridDims(hit.hitBlock);
+      y = hit.hitBlock.y + ny;
+    }
+    if (this.activeFlora?.kind === 'lily_pad' && this.seaLevel > 0 && y < this.seaLevel) {
+      y = this.seaLevel - 0.35;
+    }
+    return { x, y, z };
   }
 
   public clearCustomProps(): void {
@@ -2583,6 +2691,37 @@ export class WorldEngine {
     const nb = hit.placed;
     const activeTool: ToolId = isRightClickErase ? 'erase' : this.tool;
 
+    // Right-click while holding a 3D flora brush cancels it cleanly
+    if (isRightClickErase && this.tool === 'placeFlora') {
+      this.cancelFloraBrush();
+      return;
+    }
+
+    // Live 3D model placement from Inventário → Natureza
+    if (activeTool === 'placeFlora' && this.activeFlora) {
+      const anchor = this.getFloraAnchor(hit);
+      const item: FloraPlacement = {
+        id: `user_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+        kind: this.activeFlora.kind,
+        category: this.activeFlora.category,
+        x: anchor.x,
+        y: anchor.y,
+        z: anchor.z,
+        scale: 0.92 + Math.random() * 0.24,
+        rotY: this.activeFlora.yaw * (Math.PI / 2),
+        seed: this.activeFlora.seed,
+      };
+      this.customProps.push(item);
+      this.mountFloraItem(item);
+      this.shadowsDirty = true;
+      // Rotate seed gently for natural variety on the next click
+      this.activeFlora.seed = Math.floor(Math.random() * 999999);
+      this.rebuildFloraGhost();
+      sound.play('place');
+      this.emitHud(true);
+      return;
+    }
+
     // Single placement
     if (activeTool === 'build') {
       this.applyChange([], mirrorBricks([nb], this.mapSize, this.mirror));
@@ -2943,6 +3082,13 @@ export class WorldEngine {
       activeWorldName: this.activeWorldName,
       brickCount: this.bricks.size,
       tool: this.tool,
+      activeFlora: this.activeFlora
+        ? {
+            kind: this.activeFlora.kind,
+            category: this.activeFlora.category,
+            yaw: this.activeFlora.yaw,
+          }
+        : null,
       brush: { ...this.brush },
       hotbar: [...this.hotbar],
       slot: this.slot,
@@ -3316,9 +3462,26 @@ export class WorldEngine {
   private updatePreviewMeshes(): void {
     if (this.screen !== 'playing' || !this.currentHover) {
       this.ghostGroup.visible = false;
+      this.floraGhostGroup.visible = false;
       this.hoverOutline.visible = false;
       return;
     }
+
+    // Live 3D botanical/prop placement ghost preview
+    if (this.tool === 'placeFlora' && this.activeFlora) {
+      this.ghostGroup.visible = false;
+      this.hoverOutline.visible = false;
+      const anchor = this.getFloraAnchor(this.currentHover);
+      this.floraGhostGroup.position.set(
+        anchor.x - this.mapSize / 2,
+        anchor.y * PLATE_HEIGHT,
+        anchor.z - this.mapDepth / 2
+      );
+      this.floraGhostGroup.rotation.y = this.activeFlora.yaw * (Math.PI / 2);
+      this.floraGhostGroup.visible = true;
+      return;
+    }
+    this.floraGhostGroup.visible = false;
 
     const toolDef = TOOL_MAP[this.tool];
     const showBlockOutline = Boolean(toolDef?.needsBlock && this.currentHover.hitBlock);
@@ -3433,6 +3596,7 @@ export class WorldEngine {
     this.resizeObserver?.disconnect();
 
     this.exitPointerLock();
+    this.clearFloraGhost();
     this.clearFloraGroup();
     this.assetLib.dispose();
     this.avatar.dispose();
