@@ -1,0 +1,189 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  AMBIENT_MODES,
+  DEFAULT_HOTBAR,
+  findShapeIndex,
+  PREFABS,
+  SHADER_PRESETS,
+  SHAPES,
+  SKY_PRESETS,
+  TEXTURE_GROUPS,
+  TEXTURES,
+} from './catalog';
+import {
+  blockCenterWorld,
+  buildCircle,
+  buildPyramid,
+  buildSpan,
+  cellKey,
+  computeLightingParams,
+  computePlacement,
+  extents,
+  gridDims,
+  isFree,
+  mirrorBricks,
+  nextZoom,
+  occupiedKeys,
+  zoomToFov,
+} from './voxelMath';
+import type { BlockData } from './types';
+
+test('catalog has unique shapes, unique textures, and valid prefabs', () => {
+  assert.ok(SHAPES.length >= 130, `Expected >= 130 shapes, got ${SHAPES.length}`);
+  assert.ok(TEXTURES.length >= 145, `Expected >= 145 textures, got ${TEXTURES.length}`);
+  assert.equal(TEXTURE_GROUPS.length, 9, 'Expected 9 organized texture groups');
+  assert.ok(SHADER_PRESETS.length >= 5, 'Expected shader presets');
+  assert.ok(SKY_PRESETS.length >= 8, 'Expected sky presets');
+  assert.ok(AMBIENT_MODES.length >= 4, 'Expected ambient sound modes');
+
+  const shapeNames = new Set(SHAPES.map((s) => s.n));
+  assert.equal(shapeNames.size, SHAPES.length, 'Shape names must be unique');
+
+  const texNames = new Set(TEXTURES.map((t) => t.name));
+  assert.equal(texNames.size, TEXTURES.length, 'Texture names must be unique');
+
+  for (const idx of DEFAULT_HOTBAR()) {
+    assert.ok(idx >= 0 && idx < SHAPES.length, `Hotbar shape index ${idx} valid`);
+  }
+
+  for (const [name, builder] of Object.entries(PREFABS)) {
+    const blocks = builder();
+    assert.ok(blocks.length > 0, `Prefab ${name} should contain blocks`);
+    for (const b of blocks) {
+      assert.ok(b.s >= 0 && b.s < SHAPES.length, `Prefab ${name} shape index valid`);
+      assert.ok(b.t >= 0 && b.t < TEXTURES.length, `Prefab ${name} texture index valid`);
+    }
+  }
+});
+
+test('zoom C cycles strictly 1 -> 5 -> 10 -> 30 -> 1 with optical FOV decrease', () => {
+  assert.equal(nextZoom(1), 5);
+  assert.equal(nextZoom(5), 10);
+  assert.equal(nextZoom(10), 30);
+  assert.equal(nextZoom(30), 1);
+
+  const fov1 = zoomToFov(62, 1);
+  const fov5 = zoomToFov(62, 5);
+  const fov10 = zoomToFov(62, 10);
+  const fov30 = zoomToFov(62, 30);
+  assert.equal(fov1, 62);
+  assert.ok(fov5 < fov1 && fov10 < fov5 && fov30 < fov10, 'FOV must shrink monotonically with zoom');
+  assert.ok(fov30 >= 1.8 && fov30 < 4, `30x FOV should be narrow and clamped safely, got ${fov30}`);
+});
+
+test('extents and gridDims reflect yaw and tilt rotations accurately', () => {
+  const s = findShapeIndex('Bloco 2x4');
+  assert.deepEqual(gridDims({ s, yaw: 0, tilt: 0 }), [2, 3, 4]);
+  assert.deepEqual(gridDims({ s, yaw: 1, tilt: 0 }), [4, 3, 2]);
+  // Tilting 90deg around X swaps local Y (1.2 units = 3 plates) with local Z (4 units = 10 plates)
+  const tilted = gridDims({ s, yaw: 0, tilt: 1 });
+  assert.equal(tilted[0], 2);
+  assert.equal(tilted[1], 10);
+  assert.ok(Math.abs(extents({ s, yaw: 0, tilt: 1 })[2] - 1.2) < 0.01);
+});
+
+test('computePlacement places blocks flush on top and side faces without teleporting', () => {
+  const b2x2 = findShapeIndex('Bloco 2x2');
+  const tall = findShapeIndex('Bloco alto 1x1 (9)');
+  const baseBlock: BlockData = { s: tall, c: '#ffffff', t: 0, yaw: 0, tilt: 0, x: 10, y: 0, z: 10, e: 0 };
+  const cells = new Map<string, BlockData>();
+  occupiedKeys(baseBlock).forEach((k) => cells.set(k, baseBlock));
+
+  // Hit side face (+X) halfway up the tall block (y = 5): placed block must stay at y=5, NOT drop to y=0!
+  const sideHit = computePlacement(
+    { s: b2x2, c: '#d62828', t: 0, yaw: 0, tilt: 0, e: 0 },
+    [10, 5, 10],
+    [1, 0, 0],
+    baseBlock,
+    cells,
+    32,
+    { x: 0, y: 0, z: 0 },
+    false
+  );
+  assert.equal(sideHit.placed.x, 11);
+  assert.equal(sideHit.placed.y, 5);
+  assert.equal(sideHit.valid, true);
+
+  // Hit top face (+Y): placed block must sit directly at y = 9
+  const topHit = computePlacement(
+    { s: b2x2, c: '#d62828', t: 0, yaw: 0, tilt: 0, e: 0 },
+    [10, 8, 10],
+    [0, 1, 0],
+    baseBlock,
+    cells,
+    32,
+    { x: 0, y: 0, z: 0 },
+    false
+  );
+  assert.equal(topHit.placed.y, 9);
+  assert.equal(topHit.valid, true);
+  assert.ok(cells.has(cellKey(10, 0, 10)));
+
+  // Easy-stack mode places directly over baseBlock X/Z at its top Y
+  const stackHit = computePlacement(
+    { s: tall, c: '#d62828', t: 0, yaw: 0, tilt: 0, e: 0 },
+    [10, 4, 10],
+    [1, 0, 0],
+    baseBlock,
+    cells,
+    32,
+    { x: 0, y: 0, z: 0 },
+    false,
+    32,
+    'stack'
+  );
+  assert.equal(stackHit.placed.x, 10);
+  assert.equal(stackHit.placed.z, 10);
+  assert.equal(stackHit.placed.y, 9);
+});
+
+test('rectangular map bounds work correctly for non-square worlds', () => {
+  const b2x2 = findShapeIndex('Bloco 2x2');
+  const cells = new Map<string, BlockData>();
+  const inside: BlockData = { s: b2x2, c: '#fff', t: 0, yaw: 0, tilt: 0, x: 22, y: 0, z: 14, e: 0 };
+  const outsideZ: BlockData = { s: b2x2, c: '#fff', t: 0, yaw: 0, tilt: 0, x: 22, y: 0, z: 15, e: 0 };
+  assert.equal(isFree(inside, cells, 24, 16), true);
+  assert.equal(isFree(outsideZ, cells, 24, 16), false);
+
+  const [wx, , wz] = blockCenterWorld({ s: b2x2, yaw: 0, tilt: 0, x: 0, y: 0, z: 0 }, 24, 16);
+  assert.equal(wx, -11);
+  assert.equal(wz, -7);
+});
+
+test('buildSpan, mirrorBricks, buildCircle, and buildPyramid produce clean coordinates', () => {
+  const s = findShapeIndex('Bloco 2x2');
+  const a: BlockData = { s, c: '#d62828', t: 0, yaw: 0, tilt: 0, x: 2, y: 0, z: 2, e: 0 };
+  const b: BlockData = { s, c: '#d62828', t: 0, yaw: 0, tilt: 0, x: 6, y: 0, z: 6, e: 0 };
+
+  assert.equal(buildSpan(a, b, false).length, 9);
+  assert.equal(buildSpan(a, b, true).length, 3);
+  assert.equal(mirrorBricks([a], 32, true).length, 2);
+  assert.equal(mirrorBricks([a], 32, true)[1].x, 28);
+  assert.ok(buildCircle(a, b).length >= 8);
+  assert.ok(buildPyramid(a, b).length >= 9);
+});
+
+test('computeLightingParams stays calibrated and respects sky presets and custom colors', () => {
+  for (let h = 0; h < 24; h += 0.5) {
+    const l = computeLightingParams(h, 1.0);
+    assert.ok(l.sunIntensity >= 0.3 && l.sunIntensity <= 1.65, `Hour ${h} sunIntensity out of range: ${l.sunIntensity}`);
+    assert.ok(l.hemiIntensity >= 0.16 && l.hemiIntensity <= 0.7, `Hour ${h} hemiIntensity out of range: ${l.hemiIntensity}`);
+    assert.ok(l.exposure >= 0.75 && l.exposure <= 1.15, `Hour ${h} exposure out of range: ${l.exposure}`);
+    assert.ok(l.lightDir[1] >= 0.3, `Hour ${h} light elevation too flat for clean shadows`);
+  }
+
+  const aurora = computeLightingParams(22, 1.0, { skyPreset: 'aurora' });
+  assert.equal(aurora.skyTop, '#050c1f');
+  assert.equal(aurora.skyHorizon, '#14304a');
+
+  const custom = computeLightingParams(12, 1.0, {
+    skyPreset: 'custom',
+    skyTopColor: '#112233',
+    skyHorizonColor: '#aabbcc',
+    skyGroundColor: '#445566',
+  });
+  assert.equal(custom.skyTop, '#112233');
+  assert.equal(custom.skyHorizon, '#aabbcc');
+  assert.equal(custom.skyGround, '#445566');
+});

@@ -1,0 +1,6 @@
+{
+  "name": "Oficina de Blocos",
+  "description": "Construtor 3D de blocos de montar com mais de 130 formatos, 96 texturas, iluminação dinâmica realista, modo caminhar em primeira pessoa, miras personalizáveis e zoom óptico.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
